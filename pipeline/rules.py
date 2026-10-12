@@ -17,6 +17,8 @@ from .schema import Document, Invoice, BankLine
 BOXES = {"BIC_VENTES": ("5KO", "5TA"), "BIC_SERVICES": ("5KP", "5TB"), "BNC": ("5HQ", "5TE")}
 TOL = 0.5  # euros
 
+NOT_A_MOVEMENT = re.compile(r"^\s*(solde|total|sous-total|report|nouveau solde|ancien solde|balance)\b", re.I)
+
 NOT_TURNOVER = re.compile(
     r"\b(maman|papa|cadeau|anniv|livret|epargne|épargne|depuis mon|vers mon|interne|rembours|amazon|"
     r"remboursement|pret|prêt|caf|pole emploi|pôle emploi|salaire|loyer re[cç]u)\b", re.I)
@@ -60,10 +62,22 @@ def _find_bank_lines(inv: Invoice, bank_lines: list[BankLine]) -> list[BankLine]
     cands = [l for l in cands if l.amount * sign > 0]
     if cands:
         return cands
-    client_tok = (inv.client.split() or [""])[0].lower()
+    # fallback: same amount and a client word (4+ letters, accents ignored) in the label
+    client_toks = [t for t in re.findall(r"\w+", _fold(inv.client)) if len(t) >= 4]
     cands = [l for l in bank_lines if l.amount * sign > 0 and abs(abs(l.amount) - abs(expected)) < TOL
-             and client_tok and client_tok in l.label.lower()]
+             and any(t in _fold(l.label) for t in client_toks)]
     return cands[:1]
+
+
+def _majority_activity(docs: list[Document]) -> str:
+    """The issuer's activity as most documents state it (a credit note or a receipt may carry a weaker string)."""
+    from collections import Counter
+    c = Counter(d.issuer.activity.strip() for d in docs if d.issuer.activity and d.issuer.activity.strip())
+    if not c:
+        return ""
+    # prefer the longest among the most frequent: "Ostéopathe (BNC)" beats "Ostéopathe"
+    top = max(c.values())
+    return max((a for a, n in c.items() if n == top), key=len)
 
 
 def _fold(s: str) -> str:
@@ -107,12 +121,18 @@ def compute(docs: list[Document], year: int, activity: str | None = None, vl: bo
     over what the documents suggest; documents are only the fallback."""
     invoices = [d for d in docs if d.doc_type in ("invoice", "credit_note") and d.invoice]
     # Only real statements feed the cash side. An extractor may hallucinate a "bank" block on an invoice
-    # (its footer says "Paiement par virement…"); that must never count as a receipt.
-    bank_lines = [l for d in docs if d.bank and d.doc_type == "bank_statement" for l in d.bank.lines]
+    # (its footer says "Paiement par virement…"); that must never count as a receipt. Balance and total
+    # lines of a statement are not movements either.
+    bank_lines = [l for d in docs if d.bank and d.doc_type == "bank_statement" for l in d.bank.lines
+                  if not NOT_A_MOVEMENT.search(l.label)]
     recap = next((d.urssaf for d in docs if d.urssaf), None)
     if activity is None:
-        activity = next((d.issuer.activity for d in docs if d.issuer.activity), "")
+        activity = _majority_activity(docs)
     default_cat = _activity_category(activity)
+    if recap and default_cat in BOXES:
+        # same principle as for invoice lines: one activity, one category, whatever the recap's wording
+        for q in recap.quarters:
+            q.category = default_cat
 
     if vl is None:
         vl = bool(recap.versement_liberatoire) if recap and recap.versement_liberatoire is not None else False

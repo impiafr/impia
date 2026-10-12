@@ -58,7 +58,8 @@ Expect it to be slower (a few seconds per document) and less accurate than `mist
 
 - Harder test set `testset/cases_v2` (generate_v2.py): multi-line invoices with VAT and `1.234,56 €` amounts, notes d'honoraires, monthly URSSAF history with VL = OUI, bank tables with Débit/Crédit columns in either order, a bank CSV export, instalments, a deposit/balance split across years, personal and own-name transfers. The baseline extractor does not read these layouts (by design); run them with Mistral:
   `python -m pipeline.run --extractor mistral --cases testset/cases_v2 --expected testset/expected_v2.csv --verbose`
-- Rules added for them: several bank movements paying one invoice are summed (instalments, flagged); a credit from the issuer's own surname is treated as personal (excluded, flagged); monthly URSSAF periods (M1..M12, "Février", "2026-02") are folded into quarters.
+- Rules added for them: several bank movements paying one invoice are summed (instalments, flagged); a credit from the issuer's own surname is treated as personal (excluded, flagged); monthly URSSAF periods (M1..M12, "Février", "2026-02") are folded into quarters; "Solde / Total / Report" lines of a statement are never movements; the issuer's activity is the majority across documents, and for a single-activity issuer it also overrides the recap's category wording; invoice↔bank fallback matching ignores accents ("Marché" vs "MARCHE").
+- Scores (2026-10-12, Mistral 7B local): v1 10/10, v2 4/4. The model still misreads multi-line invoice totals sometimes; the cash-basis rule (bank amount wins when matched) makes that harmless whenever a statement is present.
 
 ## Not done yet
 

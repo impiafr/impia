@@ -34,6 +34,9 @@ Règles :
 - Un avoir (credit note) a is_credit_note = true et des montants positifs ; le signe est géré ensuite.
 - category : "BIC_VENTES" = vente de marchandises / objets / fournitures ; "BIC_SERVICES" = prestation artisanale ou commerciale (main-d'oeuvre, entretien, formation, coaching, développement web...) ; "BNC" = activité libérale (conseil, graphisme, traduction, photographie, rédaction...). Utilise l'activité de l'émetteur quand elle est indiquée. UNKNOWN si vraiment indécidable.
 - Un ticket ou une facture d'achat (le micro-entrepreneur est le CLIENT) est "expense", pas "invoice".
+- Relevé : les lignes "Solde", "Total", "Report" ne sont PAS des mouvements, ne les inclus pas. Une colonne "Débit" = direction "debit", "Crédit" = "credit", quel que soit l'ordre des colonnes.
+- Facture à plusieurs lignes : amount_ht d'une ligne = son total (quantité × prix unitaire), pas le prix unitaire ; total_ht = le "Sous-total HT" ou "Net à payer" hors TVA du document.
+- Récapitulatif URSSAF : "Prestations de services BNC" ou toute mention BNC -> category "BNC" ; "Ventes de marchandises" -> "BIC_VENTES" ; "Prestations de services (BIC)" -> "BIC_SERVICES". Un historique mensuel donne une ligne par mois ("M1".."M12").
 - Un seul bloc rempli par document : "invoice" pour une facture ou un avoir (et "bank": null, "urssaf": null) ; "bank" pour un relevé de compte ; "urssaf" pour un récapitulatif URSSAF. La mention "Paiement par virement" au bas d'une facture n'est PAS une ligne de relevé.
 - Ne devine jamais un montant absent : mets-le à 0 et explique dans notes.
 """
@@ -102,7 +105,7 @@ import hashlib
 CACHE_DIR = os.path.join(os.path.dirname(__file__), ".cache")
 
 
-PROMPT_VERSION = "2"   # bump when the prompt changes what the model must output (not for wording tweaks)
+PROMPT_VERSION = "3"   # bump when the prompt changes what the model must output (not for wording tweaks)
 
 
 def _cache_key(path: str) -> str:
