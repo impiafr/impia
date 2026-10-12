@@ -64,9 +64,20 @@ def _call(messages: list[dict]) -> str:
     headers = {"Content-Type": "application/json"}
     if key:
         headers["Authorization"] = f"Bearer {key}"
-    req = urllib.request.Request(URL, data=body, headers=headers)
-    with urllib.request.urlopen(req, timeout=180 if local else 60) as r:
-        return json.load(r)["choices"][0]["message"]["content"]
+    import time, urllib.error
+    last = None
+    for attempt in range(4):                      # transient 5xx / timeouts: retry with backoff
+        try:
+            req = urllib.request.Request(URL, data=body, headers=headers)
+            with urllib.request.urlopen(req, timeout=300 if local else 60) as r:
+                return json.load(r)["choices"][0]["message"]["content"]
+        except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError) as e:
+            code = getattr(e, "code", None)
+            if code is not None and 400 <= code < 500 and code != 429:
+                raise                              # our fault (bad key, bad request): don't retry
+            last = e
+            time.sleep(2 * (attempt + 1))
+    raise RuntimeError(f"LLM endpoint failed after 4 attempts: {last}")
 
 
 def extract(path: str) -> Document:

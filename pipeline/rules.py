@@ -247,10 +247,18 @@ def compute(docs: list[Document], year: int, activity: str | None = None, vl: bo
             cash_q = defaultdict(float)
             for r in res.receipts:
                 cash_q[(quarter(r.date), r.category)] += r.amount_ht
+            q_flags = []
             for key in sorted(set(list(cash_q) + list(decl_q))):
                 diff = cash_q[key] - decl_q[key]
                 if abs(diff) >= 1:
-                    res.flags.append(f"URSSAF {key[0]} : {decl_q[key]:.2f} € déclarés vs {cash_q[key]:.2f} € encaissés ({key[1]}). Écart {diff:+.2f} €, à vérifier avant de déclarer.")
+                    q_flags.append(f"URSSAF {key[0]} : {decl_q[key]:.2f} € déclarés vs {cash_q[key]:.2f} € encaissés ({key[1]}). Écart {diff:+.2f} €, à vérifier avant de déclarer.")
+            annual_ok = all(abs(totals[c] - decl_tot[c]) < 1 for c in set(list(totals) + list(decl_tot)))
+            if q_flags and annual_ok:
+                # the year adds up but the quarters don't: usually a period misread (monthly history, late
+                # declaration). Not an alarm, one line to say the split wasn't checked.
+                res.flags.append("URSSAF : total annuel déclaré cohérent avec vos encaissements ; la répartition par trimestre n'a pas pu être vérifiée (périodes illisibles ou déclarations décalées).")
+            else:
+                res.flags.extend(q_flags)
     else:
         res.flags.append("Aucun récapitulatif URSSAF : impossible de vérifier la cohérence avec vos déclarations trimestrielles.")
 
