@@ -1,0 +1,4 @@
+pypdf>=4
+# test set and brand assets only:
+reportlab>=4
+fonttools>=4

@@ -1,0 +1,140 @@
+"""Production extractor: one Mistral call per document, JSON output matching schema.Document.
+
+Needs MISTRAL_API_KEY in the environment. Text is pulled from the PDF with pypdf; scanned PDFs
+(no text layer) are flagged, to be handled later with Mistral OCR.
+Cost control: mistral-small by default, temperature 0, one retry on invalid JSON.
+"""
+from __future__ import annotations
+import json, os, re, urllib.request
+from pypdf import PdfReader
+from .schema import Document, document_from_dict
+
+MODEL = os.environ.get("IMPIA_MISTRAL_MODEL", "mistral-small-latest")
+# Any OpenAI-compatible chat endpoint works: Mistral's API by default, or a local Ollama
+# (IMPIA_LLM_URL=http://localhost:11434/v1/chat/completions, IMPIA_MISTRAL_MODEL=mistral, no key needed).
+URL = os.environ.get("IMPIA_LLM_URL", "https://api.mistral.ai/v1/chat/completions")
+
+SYSTEM = """Tu es un extracteur de données pour la déclaration de revenus des micro-entrepreneurs français.
+Tu reçois le texte d'UN document PDF. Tu renvoies UNIQUEMENT un objet JSON, sans commentaire, avec ce schéma :
+{
+ "doc_type": "invoice" | "credit_note" | "bank_statement" | "urssaf_recap" | "expense" | "other",
+ "issuer": {"name": str, "activity": str, "siret": str},
+ "invoice": {"number": str, "date": "YYYY-MM-DD", "client": str,
+             "lines": [{"label": str, "amount_ht": number, "category": "BIC_VENTES"|"BIC_SERVICES"|"BNC"|"UNKNOWN"}],
+             "total_ht": number, "vat_rate": number, "total_ttc": number|null, "is_credit_note": bool} | null,
+ "bank": {"year": int, "lines": [{"date": "YYYY-MM-DD", "label": str, "amount": number positif, "direction": "credit" | "debit"}]} | null,
+ "urssaf": {"year": int, "versement_liberatoire": bool|null,
+            "quarters": [{"quarter": "T1"|"T2"|"T3"|"T4" (ou "M1".."M12" si l'historique est mensuel), "category": "BIC_VENTES"|"BIC_SERVICES"|"BNC", "amount": number}]} | null,
+ "confidence": number entre 0 et 1,
+ "notes": [str]
+}
+Règles :
+- Montants en euros, nombres (pas de texte). Les montants sont déjà normalisés dans le texte : "1200.00 EUR" -> 1200.0. Recopie-les exactement, chiffre par chiffre, en gardant les décimales ("240.00 EUR" -> 240.0, jamais 24000). Relevé bancaire : "amount" toujours positif et "direction" = "credit" (argent reçu : virement reçu, remise) ou "debit" (argent sorti : CB, prélèvement, virement sortant, retrait, frais).
+- Facture : amount_ht et total_ht sont HORS TVA. S'il n'y a pas de TVA ("art. 293 B"), vat_rate = 0 et total_ttc = total_ht.
+- Un avoir (credit note) a is_credit_note = true et des montants positifs ; le signe est géré ensuite.
+- category : "BIC_VENTES" = vente de marchandises / objets / fournitures ; "BIC_SERVICES" = prestation artisanale ou commerciale (main-d'oeuvre, entretien, formation, coaching, développement web...) ; "BNC" = activité libérale (conseil, graphisme, traduction, photographie, rédaction...). Utilise l'activité de l'émetteur quand elle est indiquée. UNKNOWN si vraiment indécidable.
+- Un ticket ou une facture d'achat (le micro-entrepreneur est le CLIENT) est "expense", pas "invoice".
+- Un seul bloc rempli par document : "invoice" pour une facture ou un avoir (et "bank": null, "urssaf": null) ; "bank" pour un relevé de compte ; "urssaf" pour un récapitulatif URSSAF. La mention "Paiement par virement" au bas d'une facture n'est PAS une ligne de relevé.
+- Ne devine jamais un montant absent : mets-le à 0 et explique dans notes.
+"""
+
+
+_AMOUNT = re.compile(r"(-?)(\d{1,3}(?:[   ]\d{3})*|\d+),(\d{2})\s*€")
+
+
+def normalise_amounts(text: str) -> str:
+    """'2 250,00 €' -> '2250.00 EUR'. Small models misread French thousands separators; make it unambiguous."""
+    return _AMOUNT.sub(lambda m: f"{m.group(1)}{m.group(2).replace(' ', '').replace(chr(0x202f), '').replace(chr(0xa0), '')}.{m.group(3)} EUR", text)
+
+
+def pdf_text(path: str) -> str:
+    return normalise_amounts("\n".join((p.extract_text() or "") for p in PdfReader(path).pages))
+
+
+def _call(messages: list[dict]) -> str:
+    key = os.environ.get("MISTRAL_API_KEY", "")
+    local = "localhost" in URL or "127.0.0.1" in URL
+    if not key and not local:
+        raise RuntimeError("MISTRAL_API_KEY manquante (ou IMPIA_LLM_URL vers un Ollama local)")
+    body = json.dumps({"model": MODEL, "temperature": 0, "response_format": {"type": "json_object"},
+                       "messages": messages}).encode()
+    headers = {"Content-Type": "application/json"}
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
+    req = urllib.request.Request(URL, data=body, headers=headers)
+    with urllib.request.urlopen(req, timeout=180 if local else 60) as r:
+        return json.load(r)["choices"][0]["message"]["content"]
+
+
+def extract(path: str) -> Document:
+    cached = _cache_get(path)
+    if cached is not None:
+        return document_from_dict(cached, path)
+    text = pdf_text(path)
+    if len(text.strip()) < 40:
+        d = Document(file=path, doc_type="other", confidence=0.0)
+        d.notes.append("PDF sans texte (scan ?) : OCR nécessaire")
+        return d
+    messages = [{"role": "system", "content": SYSTEM},
+                {"role": "user", "content": f"Nom du fichier : {os.path.basename(path)}\n\nTEXTE DU DOCUMENT :\n{text[:12000]}"}]
+    raw = _call(messages)
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        messages.append({"role": "assistant", "content": raw})
+        messages.append({"role": "user", "content": "Ce n'était pas du JSON valide. Renvoie uniquement l'objet JSON."})
+        data = json.loads(_call(messages))
+    doc = document_from_dict(data, path)
+    # One document, one nature: drop blocks that don't match the doc_type (small models fill them anyway).
+    if doc.doc_type != "bank_statement":
+        doc.bank = None
+    if doc.doc_type not in ("invoice", "credit_note"):
+        doc.invoice = None
+    if doc.doc_type != "urssaf_recap":
+        doc.urssaf = None
+    _fix_bank_signs(doc)
+    _cache_put(path, doc)
+    return doc
+
+
+# --- extraction cache: iterate on rules without paying for the model again ---
+import hashlib
+CACHE_DIR = os.path.join(os.path.dirname(__file__), ".cache")
+
+
+PROMPT_VERSION = "2"   # bump when the prompt changes what the model must output (not for wording tweaks)
+
+
+def _cache_key(path: str) -> str:
+    h = hashlib.sha256()
+    h.update(open(path, "rb").read()); h.update(MODEL.encode()); h.update(URL.encode()); h.update(PROMPT_VERSION.encode())
+    return h.hexdigest()[:24]
+
+
+def _cache_get(path: str):
+    f = os.path.join(CACHE_DIR, _cache_key(path) + ".json")
+    if os.path.exists(f) and not os.environ.get("IMPIA_NO_CACHE"):
+        return json.load(open(f, encoding="utf-8"))
+    return None
+
+
+def _cache_put(path: str, doc: Document) -> None:
+    os.makedirs(CACHE_DIR, exist_ok=True)
+    json.dump(doc.to_dict(), open(os.path.join(CACHE_DIR, _cache_key(path) + ".json"), "w", encoding="utf-8"), ensure_ascii=False)
+
+
+DEBIT_KW = re.compile(r"^(CB|CARTE|PRLV|PRELEVEMENT|PRÉLÈVEMENT|RETRAIT|FRAIS|COMMISSION|ACHAT|COTIS)|VIR(EMENT)? SORTANT|VIR(EMENT)? EMIS|ÉMIS", re.I)
+CREDIT_KW = re.compile(r"^(VIR(EMENT)?(?! SORTANT)(?! EMIS)|REMISE|ENCAISSEMENT|VERSEMENT)", re.I)
+
+
+def _fix_bank_signs(doc: Document) -> None:
+    """The sign of a bank movement is the weakest output of a small model. Strong label keywords win."""
+    if not doc.bank:
+        return
+    for l in doc.bank.lines:
+        if DEBIT_KW.search(l.label) and l.amount > 0:
+            l.amount = -l.amount
+            doc.notes.append(f"{l.date} « {l.label} » : forcé en débit (mot-clé)")
+        elif CREDIT_KW.search(l.label) and l.amount < 0:
+            l.amount = -l.amount
+            doc.notes.append(f"{l.date} « {l.label} » : forcé en crédit (mot-clé)")

@@ -1,0 +1,238 @@
+"""Tax rules for the micro regime, applied to extracted documents. No LLM in here on purpose:
+every euro in the output can be traced to a document, a date and a rule.
+
+Rule set (see impia/research/2042-c-pro-rules.md):
+- Declare the turnover CASHED between 1 Jan and 31 Dec of the year, excl. VAT, before abattement.
+- Credit notes refunded in the year reduce turnover. Supplier purchases and personal transfers never count.
+- Category decides the box: sales -> 5KO, services (BIC) -> 5KP, BNC -> 5HQ; with versement libératoire -> 5TA/5TB/5TE.
+- Box 5HY is never used for micro-entrepreneur turnover.
+- Cashed amounts are compared with the URSSAF recap (per quarter when payment dates are known).
+"""
+from __future__ import annotations
+import re
+from collections import defaultdict
+from dataclasses import dataclass, field
+from .schema import Document, Invoice, BankLine
+
+BOXES = {"BIC_VENTES": ("5KO", "5TA"), "BIC_SERVICES": ("5KP", "5TB"), "BNC": ("5HQ", "5TE")}
+TOL = 0.5  # euros
+
+NOT_TURNOVER = re.compile(
+    r"\b(maman|papa|cadeau|anniv|livret|epargne|épargne|depuis mon|vers mon|interne|rembours|amazon|"
+    r"remboursement|pret|prêt|caf|pole emploi|pôle emploi|salaire|loyer re[cç]u)\b", re.I)
+
+
+@dataclass
+class Receipt:
+    date: str
+    amount_ht: float
+    category: str
+    source: str              # e.g. "facture K-3 · virement 30/08/2026"
+    inferred_date: bool = False
+
+
+@dataclass
+class Result:
+    year: int
+    versement_liberatoire: bool
+    boxes: dict = field(default_factory=dict)          # {"5HQ": 7500.0}
+    receipts: list = field(default_factory=list)       # Receipt objects (the audit trail)
+    excluded: list = field(default_factory=list)       # strings
+    flags: list = field(default_factory=list)          # strings shown to the user
+
+    def to_dict(self):
+        return {"year": self.year, "versement_liberatoire": self.versement_liberatoire,
+                "boxes": {k: round(v, 2) for k, v in self.boxes.items()},
+                "receipts": [r.__dict__ for r in self.receipts], "excluded": self.excluded, "flags": self.flags}
+
+
+def quarter(date: str) -> str:
+    return "T" + str((int(date[5:7]) - 1) // 3 + 1)
+
+
+def _find_bank_lines(inv: Invoice, bank_lines: list[BankLine]) -> list[BankLine]:
+    """All bank movements paying an invoice: by invoice number in the label (several lines = instalments),
+    else one line by amount + client."""
+    num = inv.number.strip()
+    expected = inv.total_ttc if inv.total_ttc is not None else inv.total_ht * (1 + inv.vat_rate / 100)
+    sign = -1 if inv.is_credit_note else 1
+    cands = [l for l in bank_lines if num and re.search(r"(?<![\w-])" + re.escape(num) + r"(?![\w-])", l.label)]
+    cands = [l for l in cands if l.amount * sign > 0]
+    if cands:
+        return cands
+    client_tok = (inv.client.split() or [""])[0].lower()
+    cands = [l for l in bank_lines if l.amount * sign > 0 and abs(abs(l.amount) - abs(expected)) < TOL
+             and client_tok and client_tok in l.label.lower()]
+    return cands[:1]
+
+
+def _fold(s: str) -> str:
+    """lowercase, accents stripped: bank labels are usually unaccented capitals."""
+    import unicodedata
+    return "".join(ch for ch in unicodedata.normalize("NFKD", s) if not unicodedata.combining(ch)).lower()
+
+
+def _own_name_tokens(docs: list[Document]) -> set[str]:
+    """Surname tokens of the issuer, to spot transfers from their own personal account."""
+    toks = set()
+    for d in docs:
+        for t in re.split(r"[\s\-]+", d.issuer.name or ""):
+            t = re.sub(r"[^\w]", "", t)
+            if len(t) >= 4 and t.isupper():
+                toks.add(_fold(t))
+    return toks
+
+
+def _activity_is_mixed(activity: str) -> bool:
+    a = activity.lower()
+    return "+" in a or ("vente" in a and ("prestation" in a or "main" in a or "service" in a))
+
+
+def _activity_category(activity: str) -> str:
+    """Category implied by the issuer's declared activity; UNKNOWN when mixed or unclear."""
+    a = activity.lower()
+    if _activity_is_mixed(a):
+        return "UNKNOWN"
+    if "bnc" in a or "libéral" in a or "liberal" in a:
+        return "BNC"
+    if "vente" in a:
+        return "BIC_VENTES"
+    if "prestation" in a or "service" in a:
+        return "BIC_SERVICES"
+    return "UNKNOWN"
+
+
+def compute(docs: list[Document], year: int, activity: str | None = None, vl: bool | None = None) -> Result:
+    """`activity` and `vl` are what the user tells us (beta: asked at the start of the call). They win
+    over what the documents suggest; documents are only the fallback."""
+    invoices = [d for d in docs if d.doc_type in ("invoice", "credit_note") and d.invoice]
+    # Only real statements feed the cash side. An extractor may hallucinate a "bank" block on an invoice
+    # (its footer says "Paiement par virement…"); that must never count as a receipt.
+    bank_lines = [l for d in docs if d.bank and d.doc_type == "bank_statement" for l in d.bank.lines]
+    recap = next((d.urssaf for d in docs if d.urssaf), None)
+    if activity is None:
+        activity = next((d.issuer.activity for d in docs if d.issuer.activity), "")
+    default_cat = _activity_category(activity)
+
+    if vl is None:
+        vl = bool(recap.versement_liberatoire) if recap and recap.versement_liberatoire is not None else False
+        vl_known = recap is not None and recap.versement_liberatoire is not None
+    else:
+        vl_known = True
+    res = Result(year=year, versement_liberatoire=vl)
+    if not vl_known:
+        res.flags.append("Option versement libératoire inconnue : supposée NON. Vérifiez sur votre récapitulatif URSSAF.")
+
+    have_bank = bool(bank_lines)
+    matched_bank_ids = set()
+
+    # 1. invoices and credit notes -> receipts, dated by the bank movement
+    for d in invoices:
+        inv = d.invoice
+        if have_bank:
+            paid = _find_bank_lines(inv, bank_lines)
+            if not paid:
+                if inv.date[:4] <= str(year):
+                    res.excluded.append(f"{inv.number} ({inv.date}) : aucun encaissement trouvé sur le relevé {year} -> non déclarée en {year}")
+                continue
+            for pl in paid:
+                matched_bank_ids.add(id(pl))
+            in_year = [pl for pl in paid if pl.date[:4] == str(year)]
+            if not in_year:
+                res.excluded.append(f"{inv.number} : encaissée le {paid[0].date}, hors {year}")
+                continue
+            if len(paid) > len(in_year):
+                res.flags.append(f"{inv.number} : payée en plusieurs fois, seule la part encaissée en {year} est retenue.")
+            # one synthetic movement = the sum received this year (instalments), dated at the last one
+            line = BankLine(max(pl.date for pl in in_year), " + ".join(pl.label for pl in in_year), sum(pl.amount for pl in in_year))
+            if len(in_year) > 1:
+                res.flags.append(f"{inv.number} : {len(in_year)} virements ({', '.join(pl.date for pl in in_year)}), montants additionnés.")
+            pay_date, inferred = line.date, False
+        else:
+            line = None
+            pay_date, inferred = inv.date, True
+        if pay_date[:4] != str(year):
+            res.excluded.append(f"{inv.number} : encaissée le {pay_date}, hors {year}")
+            continue
+        sign = -1 if inv.is_credit_note else 1
+        lines = list(inv.lines) or [type("L", (), {"label": "", "amount_ht": inv.total_ht, "category": "UNKNOWN"})()]
+        # Cash basis: what counts is what the bank received. When the movement is matched by invoice
+        # number, its amount (back to HT if VAT applies) is the truth; the invoice text is only a hint.
+        # This also neutralises an amount misread by the extractor and handles partial payments.
+        if have_bank and line is not None:
+            cashed_ht = round(abs(line.amount) / (1 + inv.vat_rate / 100), 2)
+            invoiced_ht = round(abs(sum(l.amount_ht for l in lines)) or abs(inv.total_ht), 2)
+            if abs(cashed_ht - invoiced_ht) >= 1:
+                res.flags.append(f"{inv.number} : facture {invoiced_ht:.2f} € HT, encaissé {cashed_ht:.2f} € HT ({line.date}). Montant encaissé retenu.")
+                scale = cashed_ht / invoiced_ht if invoiced_ht else 0
+                lines = [type("L", (), {"label": l.label, "amount_ht": (abs(l.amount_ht) * scale if invoiced_ht else cashed_ht), "category": l.category})() for l in lines]
+        for l in lines:
+            # A single-activity issuer can only have one category: the declared activity wins over
+            # the per-line guess. Only mixed activities (sales + services) rely on line classification.
+            cat = default_cat if default_cat in BOXES else (l.category if l.category in BOXES else default_cat)
+            if cat not in BOXES:
+                cat = "BIC_SERVICES"
+                res.flags.append(f"{inv.number} : catégorie inconnue, classée en prestations de services. À confirmer.")
+            amt = abs(l.amount_ht) * sign
+            res.receipts.append(Receipt(pay_date, amt, cat,
+                                        f"{'avoir' if sign < 0 else 'facture'} {inv.number} · {'date facture' if inferred else 'virement ' + pay_date}",
+                                        inferred))
+        if inv.vat_rate:
+            res.flags.append(f"{inv.number} : TVA {inv.vat_rate:.0f} % retirée, montant HT retenu.")
+    if invoices and not have_bank:
+        res.flags.append("Aucun relevé bancaire : encaissement supposé à la date de facture. Ajoutez vos relevés pour vérifier.")
+
+    # 2. bank credits not explained by an invoice
+    own = _own_name_tokens(docs)
+    for l in bank_lines:
+        if id(l) in matched_bank_ids or l.amount <= 0 or l.date[:4] != str(year):
+            continue
+        if NOT_TURNOVER.search(l.label):
+            res.excluded.append(f"Relevé {l.date} « {l.label} » {l.amount:.2f} € : hors chiffre d'affaires (personnel / remboursement / épargne)")
+            continue
+        if own and any(t in re.sub(r"[^\w ]", " ", _fold(l.label)).split() for t in own):
+            res.excluded.append(f"Relevé {l.date} « {l.label} » {l.amount:.2f} € : virement à votre propre nom, considéré comme personnel. À confirmer.")
+            continue
+        cat = default_cat if default_cat in BOXES else "BIC_SERVICES"
+        res.receipts.append(Receipt(l.date, l.amount, cat, f"relevé {l.date} « {l.label} »"))
+        if invoices:
+            res.flags.append(f"Virement du {l.date} « {l.label} » ({l.amount:.2f} €) sans facture correspondante : compté, à confirmer.")
+    if not invoices and have_bank:
+        res.flags.append("Pas de factures : chiffre d'affaires reconstitué depuis le relevé. Vérifiez chaque ligne retenue.")
+
+    # 3. totals -> boxes
+    totals = defaultdict(float)
+    for r in res.receipts:
+        totals[r.category] += r.amount_ht
+    for cat, amt in totals.items():
+        if abs(amt) >= 0.005:
+            res.boxes[BOXES[cat][1 if vl else 0]] = round(amt, 2)
+    if vl:
+        res.flags.append("Versement libératoire : montants placés en " + ", ".join(sorted(res.boxes)) + " (pas dans 5KO/5KP/5HQ).")
+        res.flags.append("Versement libératoire : l'acompte de prélèvement à la source sur ces revenus n'est pas supprimé automatiquement. "
+                         "À vérifier dans « Gérer mon prélèvement à la source » sur impots.gouv.fr (source : service-public F23267).")
+
+    # 4. compare with URSSAF
+    if recap and recap.year == year:
+        inferred = any(r.inferred_date for r in res.receipts)
+        decl_q, decl_tot = defaultdict(float), defaultdict(float)
+        for q in recap.quarters:
+            decl_q[(q.quarter, q.category)] += q.amount
+            decl_tot[q.category] += q.amount
+        if inferred:
+            for cat in set(list(totals) + list(decl_tot)):
+                if abs(totals[cat] - decl_tot[cat]) >= 1:
+                    res.flags.append(f"URSSAF : {decl_tot[cat]:.2f} € déclarés en {cat} vs {totals[cat]:.2f} € encaissés. Écart {totals[cat]-decl_tot[cat]:+.2f} €.")
+        else:
+            cash_q = defaultdict(float)
+            for r in res.receipts:
+                cash_q[(quarter(r.date), r.category)] += r.amount_ht
+            for key in sorted(set(list(cash_q) + list(decl_q))):
+                diff = cash_q[key] - decl_q[key]
+                if abs(diff) >= 1:
+                    res.flags.append(f"URSSAF {key[0]} : {decl_q[key]:.2f} € déclarés vs {cash_q[key]:.2f} € encaissés ({key[1]}). Écart {diff:+.2f} €, à vérifier avant de déclarer.")
+    else:
+        res.flags.append("Aucun récapitulatif URSSAF : impossible de vérifier la cohérence avec vos déclarations trimestrielles.")
+
+    res.flags.append("Case 5HY : ne rien y inscrire (réservée aux revenus non soumis aux cotisations).")
+    return res

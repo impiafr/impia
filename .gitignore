@@ -1,0 +1,18 @@
+# Public repo = the engine only. Everything else in this folder is private (strategy, research, site, testers, drafts).
+*
+!.gitignore
+!.gitattributes
+!LICENSE
+!README.md
+!CONTRIBUTING.md
+!pipeline/
+!pipeline/**
+pipeline/.cache/
+pipeline/__pycache__/
+!testset/
+!testset/**
+testset/predictions*.json
+testset/run_*.log
+testset/csv/
+__pycache__/
+.env

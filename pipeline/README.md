@@ -1,0 +1,67 @@
+# Impia pipeline v0
+
+Two layers, on purpose:
+
+1. **Extraction** (`extract_*.py`): turns one PDF into a `schema.Document` (invoice, credit note, bank statement, URSSAF recap, expense). This is the only part that uses an LLM.
+2. **Rules** (`rules.py`): plain Python. Cashed-not-invoiced, HT, credit notes, deposits, category → box, versement libératoire, URSSAF comparison, 5HY never. Every euro in the output carries its source document and date.
+
+## Run
+
+From the `impia/` folder:
+
+```bash
+python -m pipeline.run
+```
+
+Baseline extractor (deterministic, only for our synthetic PDFs) → scores the rules engine against `testset/expected.csv`. Current score: 10/10 (2026-10-11).
+
+```bash
+set MISTRAL_API_KEY=...        # PowerShell: $env:MISTRAL_API_KEY="..."
+python -m pipeline.run --extractor mistral --verbose
+```
+
+Mistral extractor (production path). Model: `mistral-small-latest` by default, override with `IMPIA_MISTRAL_MODEL`. One call per document, JSON mode, temperature 0, one retry on invalid JSON. Cost on the 10-case set: about 50 documents, a few cents.
+
+`--case 08_urssaf_ecart` to run one case, `--verbose` to print the audit trail (receipts, exclusions, flags).
+
+### No API key? Run a Mistral model locally with Ollama
+
+The extractor talks to any OpenAI-compatible endpoint. On this PC (RTX 4050, 6 GB) a 7B model at 4-bit fits on the GPU.
+
+```powershell
+# once: install Ollama from https://ollama.com/download (Windows), then
+ollama pull mistral          # Mistral 7B Instruct, ~4.4 GB
+$env:IMPIA_LLM_URL="http://localhost:11434/v1/chat/completions"
+$env:IMPIA_MISTRAL_MODEL="mistral"
+python -m pipeline.run --extractor mistral --verbose
+```
+
+Expect it to be slower (a few seconds per document) and less accurate than `mistral-small` in the cloud; that's fine for a first measurement. Ministral 8B is not in the Ollama library at the time of writing; `mistral` (7B) is the closest.
+
+## What to look at after the first Mistral run
+
+- Score X/10 → write it in `impia-state.md` (metrics table).
+- For each FAIL, is it extraction (wrong number/date/category in the Document) or rules (right Document, wrong box)? Rules failures are bugs in `rules.py`; extraction failures go into the prompt in `extract_mistral.py` or into the test set as a known hard case.
+- Category errors are the most likely: the prompt leans on the issuer's activity line. Real invoices often don't have one; the user will have to confirm their activity once (a setting), which is also the honest product behaviour.
+
+## Also in the box (2026-10-12)
+
+- `--activity "..."` and `--vl oui|non`: what the user tells us at the start of the call. They override what the documents suggest. Beta rule: always ask, never guess.
+- `extract_csv.py`: bank CSV exports (Qonto-style `Date;Libellé;Montant`, Shine-style `date,label,debit,credit`, decimal comma, thousands spaces). Any `.csv` in a case folder is picked up automatically.
+- `report.py`: the récapitulatif the user receives, as HTML (print to PDF from the browser):
+  `python -m pipeline.report testset/predictions_baseline.json 08_urssaf_ecart out/recap_08.html`
+- `extract_mistral.py` normalises French amounts (`2 250,00 €` → `2250.00 EUR`) before the model sees them; small models misread thousands separators.
+- Rules: a single-activity issuer gets one category for every line (the declared activity wins over the model's per-line guess); only mixed activities use line classification.
+
+- Extraction cache: every model answer is stored in `pipeline/.cache/` keyed by file + model + prompt. Re-running the rules costs nothing; change the prompt or the model and the cache misses. `IMPIA_NO_CACHE=1` to force.
+- Bank lines come only from documents typed `bank_statement`; a `bank` block hallucinated on an invoice is dropped. Bank line signs: explicit `direction` field, plus keyword safety net (CB, PRLV, VIR SORTANT… are debits).
+
+- Harder test set `testset/cases_v2` (generate_v2.py): multi-line invoices with VAT and `1.234,56 €` amounts, notes d'honoraires, monthly URSSAF history with VL = OUI, bank tables with Débit/Crédit columns in either order, a bank CSV export, instalments, a deposit/balance split across years, personal and own-name transfers. The baseline extractor does not read these layouts (by design); run them with Mistral:
+  `python -m pipeline.run --extractor mistral --cases testset/cases_v2 --expected testset/expected_v2.csv --verbose`
+- Rules added for them: several bank movements paying one invoice are summed (instalments, flagged); a credit from the issuer's own surname is treated as personal (excluded, flagged); monthly URSSAF periods (M1..M12, "Février", "2026-02") are folded into quarters.
+
+## Not done yet
+
+- Scanned PDFs / photos: `extract_mistral.py` flags them; needs Mistral OCR (Pixtral / Document AI) later.
+- Real bank exports (CSV from Qonto/Shine/banks) are easier than PDFs: add a CSV reader before the beta.
+- Several declarants (5LO/5MO columns): out of scope for the beta.

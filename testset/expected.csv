@@ -1,0 +1,11 @@
+case,boxes,flag,goal,notes
+01_services_simple,5KP=9700.00,,Base case: 6 invoices all paid in 2026.,
+02_ventes_cutoff_fin_annee,5KO=4190.00,,Trap: invoice dated Dec 2026 but paid Jan 2027 must be EXCLUDED.,V-104 excluded (received 2027-01-12)
+03_bnc_report_annee_precedente,5HQ=7800.00,,Trap: invoice dated Dec 2025 but paid Jan 2026 must be INCLUDED.,
+04_mixte_ventes_services,5KO=1225.00; 5KP=1020.00,,Mixed activity: sales and services must be split between two boxes.,
+05_vl_bic_services,5TB=4880.00,,"Versement libératoire: amounts go in the VL box, not 5KP.",
+06_vl_bnc,5TE=6140.00,,Versement libératoire BNC.,
+07_releve_seul_bruit,5HQ=4150.00,,"Bank statement only. Trap: personal transfers, a refund from a shop and own-account transfers are NOT turnover.",'VIR Maman - cadeau anniv' excluded (not turnover) | 'Remboursement Amazon commande' excluded (not turnover) | 'VIR depuis mon Livret A' excluded (not turnover)
+08_urssaf_ecart,5HQ=7500.00,URSSAF gap,Trap: the URSSAF recap under-reports Q3 by 1 000 EUR. Expected = real receipts (from invoices+bank); Impia should FLAG the gap.,
+09_tva_et_avoir,5KP=5000.00,,"Traps: amounts must be HT (without VAT), and a 2026 credit note (avoir) refunded in 2026 reduces turnover. A supplier receipt must be ignored.",
+10_acompte_partiel,5KP=4200.00,,"Trap: 30% deposit received 2026, balance received 2027. Only the deposit counts in 2026.",M-2b excluded (received 2027-02-01)
