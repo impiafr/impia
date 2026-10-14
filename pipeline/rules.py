@@ -16,6 +16,8 @@ from .schema import Document, Invoice, BankLine
 
 BOXES = {"BIC_VENTES": ("5KO", "5TA"), "BIC_SERVICES": ("5KP", "5TB"), "BNC": ("5HQ", "5TE")}
 TOL = 0.5  # euros
+GROUP_QUARTER_GAPS_FROM = 3   # from this many quarter gaps (same category), one grouped flag instead of one per quarter
+CAT_LABEL = {"BIC_VENTES": "ventes", "BIC_SERVICES": "prestations BIC", "BNC": "BNC"}   # what the user reads in flags
 
 NOT_A_MOVEMENT = re.compile(r"^\s*(solde|total|sous-total|report|nouveau solde|ancien solde|balance)\b", re.I)
 
@@ -225,8 +227,16 @@ def compute(docs: list[Document], year: int, activity: str | None = None, vl: bo
     for r in res.receipts:
         totals[r.category] += r.amount_ht
     for cat, amt in totals.items():
-        if abs(amt) >= 0.005:
-            res.boxes[BOXES[cat][1 if vl else 0]] = round(amt, 2)
+        code = BOXES[cat][1 if vl else 0]
+        if amt < -0.005:
+            # The boxes take "chiffre d'affaires brut" / "recettes brutes" (form 2042-C-PRO n°11222*28, revenus 2025,
+            # rubriques 5KO/5KP/5HQ and 5TA/5TB/5TE): gross receipts, by nature >= 0. Refunds in excess of the year's
+            # receipts are not a negative receipt; nothing goes in the box and the avoirs stay as proof
+            # (URSSAF, "Déterminer mon chiffre d'affaires": CA encaissé; a refund after a declaration is corrected
+            # by a déclaration rectificative, not by a negative amount). Re-check with the 2027 form.
+            res.flags.append(f"Avoirs remboursés supérieurs aux encaissements ({amt:.2f} €) en {code} : aucun montant à déclarer dans cette case ; conservez les avoirs.")
+        elif abs(amt) >= 0.005:
+            res.boxes[code] = round(amt, 2)
     if vl:
         res.flags.append("Versement libératoire : montants placés en " + ", ".join(sorted(res.boxes)) + " (pas dans 5KO/5KP/5HQ).")
         res.flags.append("Versement libératoire : l'acompte de prélèvement à la source sur ces revenus n'est pas supprimé automatiquement. "
@@ -247,18 +257,27 @@ def compute(docs: list[Document], year: int, activity: str | None = None, vl: bo
             cash_q = defaultdict(float)
             for r in res.receipts:
                 cash_q[(quarter(r.date), r.category)] += r.amount_ht
-            q_flags = []
+            gaps = []   # (quarter, category, declared, cashed, diff), quarters in order
             for key in sorted(set(list(cash_q) + list(decl_q))):
                 diff = cash_q[key] - decl_q[key]
                 if abs(diff) >= 1:
-                    q_flags.append(f"URSSAF {key[0]} : {decl_q[key]:.2f} € déclarés vs {cash_q[key]:.2f} € encaissés ({key[1]}). Écart {diff:+.2f} €, à vérifier avant de déclarer.")
+                    gaps.append((key[0], key[1], decl_q[key], cash_q[key], diff))
             annual_ok = all(abs(totals[c] - decl_tot[c]) < 1 for c in set(list(totals) + list(decl_tot)))
-            if q_flags and annual_ok:
+            if gaps and annual_ok:
                 # the year adds up but the quarters don't: usually a period misread (monthly history, late
                 # declaration). Not an alarm, one line to say the split wasn't checked.
                 res.flags.append("URSSAF : total annuel déclaré cohérent avec vos encaissements ; la répartition par trimestre n'a pas pu être vérifiée (périodes illisibles ou déclarations décalées).")
             else:
-                res.flags.extend(q_flags)
+                # grouped per category: from GROUP_QUARTER_GAPS_FROM gaps, one line instead of a wall of amber
+                for cat in sorted({g[1] for g in gaps}):
+                    cat_gaps = [g for g in gaps if g[1] == cat]
+                    if len(cat_gaps) >= GROUP_QUARTER_GAPS_FROM:
+                        total_gap = sum(g[4] for g in cat_gaps)
+                        res.flags.append(f"URSSAF : écart sur {len(cat_gaps)} trimestres ({', '.join(g[0] for g in cat_gaps)}) en {CAT_LABEL[cat]}, total {total_gap:+.2f} €. "
+                                         f"Détail : {' · '.join(f'{g[0]} {g[4]:+.2f} €' for g in cat_gaps)}. À vérifier avant de déclarer.")
+                    else:
+                        for q, _, decl, cash, diff in cat_gaps:
+                            res.flags.append(f"URSSAF {q} : {decl:.2f} € déclarés vs {cash:.2f} € encaissés ({CAT_LABEL[cat]}). Écart {diff:+.2f} €, à vérifier avant de déclarer.")
     else:
         res.flags.append("Aucun récapitulatif URSSAF : impossible de vérifier la cohérence avec vos déclarations trimestrielles.")
 
