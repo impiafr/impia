@@ -21,3 +21,4 @@ testset/run_*.log
 testset/csv/
 __pycache__/
 .env
+app/public/_test/

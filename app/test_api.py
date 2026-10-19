@@ -64,6 +64,25 @@ class Extract(unittest.TestCase):
         self.assertEqual(r.json()["reason"], "unreadable")
 
 
+class Limits(unittest.TestCase):
+    def test_too_many_requests_from_one_client_get_429(self):
+        from app.api import index
+        index.LIMITER.clear()
+        last = None
+        for _ in range(index.RATE_LIMIT + 1):
+            last = client.get("/api/health")
+        self.assertEqual(last.status_code, 429)
+        self.assertIn("Trop de requêtes", last.json()["error"])
+        index.LIMITER.clear()
+
+    def test_compute_refuses_an_oversized_body(self):
+        from app.api import index
+        index.LIMITER.clear()
+        fat = [{"doc_type": "other", "file": "x" * 200_000, "issuer": {}, "confidence": 1, "notes": []}] * 12
+        r = client.post("/api/compute", json={"documents": fat, "activity": None, "vl": None, "year": 2026})
+        self.assertEqual(r.status_code, 413)
+
+
 class Compute(unittest.TestCase):
     def test_case_08_through_the_api_gives_the_expected_box_and_gap(self):
         docs = [upload(p).json()["document"] for p in sorted((CASES / "08_urssaf_ecart").glob("*.pdf"))]

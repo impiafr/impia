@@ -36,10 +36,43 @@ ACTIVITY_TEXT = {   # what the form sends -> what rules._activity_category under
 
 app = FastAPI(title="Impia", docs_url=None, redoc_url=None)
 
+# --- abuse protection: per-client request rate (in memory, per instance) and a cap on the compute body ---
+import time
+from collections import defaultdict, deque
+
+RATE_LIMIT = 60            # requests per RATE_WINDOW per client, all /api/* routes
+RATE_WINDOW = 60.0         # seconds
+MAX_COMPUTE_BYTES = 2 * 1024 * 1024
+LIMITER: dict[str, deque] = defaultdict(deque)
+
+
+def _client_ip(request: Request) -> str:
+    fwd = request.headers.get("x-forwarded-for")     # Vercel puts the real client first
+    return (fwd.split(",")[0].strip() if fwd else (request.client.host if request.client else "?"))
+
+
+def _rate_limited(ip: str) -> bool:
+    now = time.monotonic()
+    q = LIMITER[ip]
+    while q and now - q[0] > RATE_WINDOW:
+        q.popleft()
+    if len(q) >= RATE_LIMIT:
+        return True
+    q.append(now)
+    return False
+
 
 @app.middleware("http")
-async def no_store(request: Request, call_next):
-    response = await call_next(request)
+async def guard(request: Request, call_next):
+    if request.url.path.startswith("/api/"):
+        if _rate_limited(_client_ip(request)):
+            response = JSONResponse({"error": "Trop de requêtes, réessayez dans une minute.", "reason": "rate"}, status_code=429)
+        elif request.url.path == "/api/compute" and int(request.headers.get("content-length") or 0) > MAX_COMPUTE_BYTES:
+            response = JSONResponse({"error": "Dossier trop volumineux pour une seule analyse.", "reason": "size"}, status_code=413)
+        else:
+            response = await call_next(request)
+    else:
+        response = await call_next(request)
     response.headers["Cache-Control"] = "no-store"
     return response
 
