@@ -4,6 +4,8 @@
 !.gitattributes
 !LICENSE
 !README.md
+!vercel.json
+!requirements.txt
 !CONTRIBUTING.md
 !pipeline/
 !pipeline/**
