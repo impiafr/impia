@@ -50,6 +50,25 @@ def normalise_amounts(text: str) -> str:
     return _AMOUNT.sub(lambda m: f"{m.group(1)}{m.group(2).replace(' ', '').replace(chr(0x202f), '').replace(chr(0xa0), '')}.{m.group(3)} EUR", text)
 
 
+OCR_URL = os.environ.get("IMPIA_OCR_URL", "https://api.mistral.ai/v1/ocr")
+OCR_MODEL = os.environ.get("IMPIA_OCR_MODEL", "mistral-ocr-latest")
+
+
+def ocr_pdf(data: bytes) -> str:
+    """Text of a scanned PDF through Mistral OCR (cloud only; needs MISTRAL_API_KEY). Returns "" when unavailable.
+    Not exercised by the test suite against the real endpoint: the app tests mock this function."""
+    import base64
+    key = os.environ.get("MISTRAL_API_KEY")
+    if not key:
+        return ""
+    body = json.dumps({"model": OCR_MODEL, "document": {"type": "document_url",
+                       "document_url": "data:application/pdf;base64," + base64.b64encode(data).decode()}}).encode()
+    req = urllib.request.Request(OCR_URL, data=body, headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=120) as r:
+        pages = json.load(r).get("pages", [])
+    return normalise_amounts("\n".join(p.get("markdown", "") for p in pages))
+
+
 def pdf_text(path_or_stream) -> str:
     """Text layer of a PDF, amounts normalised. Accepts a path or a binary stream (the app passes bytes)."""
     return normalise_amounts("\n".join((p.extract_text() or "") for p in PdfReader(path_or_stream).pages))

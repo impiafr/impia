@@ -83,6 +83,23 @@ class Limits(unittest.TestCase):
         self.assertEqual(r.status_code, 413)
 
 
+class Ocr(unittest.TestCase):
+    def test_textless_pdf_goes_through_ocr_when_a_key_exists(self):
+        """Scans are OCR'd with Mistral when MISTRAL_API_KEY is set; the HTTP call is mocked here."""
+        import io, os
+        from unittest import mock
+        from reportlab.pdfgen import canvas
+        from app.api import index
+        buf = io.BytesIO(); c = canvas.Canvas(buf); c.rect(40, 40, 300, 400, fill=1); c.save()
+        fake_text = "\n".join(['DOCUMENT SYNTHÉTIQUE - DONNÉES FICTIVES - TEST IMPIA', 'FACTURE K-9', 'Léa EXEMPLE - Développeuse web (BIC prestations)', 'SIRET 000 000 000 00000 (fictif) - EI', 'Date : 2026-03-03', 'Client : Client Zeta', 'Désignation', 'Montant', 'Site vitrine', '1 800,00 €', 'Total', '1 800,00 €', 'TVA non applicable, art. 293 B du CGI', ''])
+        with mock.patch.dict(os.environ, {"MISTRAL_API_KEY": "test-key"}),              mock.patch("pipeline.extract_mistral.ocr_pdf", return_value=fake_text) as ocr:
+            r = client.post("/api/extract", files={"file": ("scan.pdf", buf.getvalue(), "application/pdf")})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertTrue(ocr.called)
+        self.assertEqual(r.json()["document"]["invoice"]["number"], "K-9")
+        self.assertIn("OCR", " ".join(r.json()["warnings"]))
+
+
 class Compute(unittest.TestCase):
     def test_case_08_through_the_api_gives_the_expected_box_and_gap(self):
         docs = [upload(p).json()["document"] for p in sorted((CASES / "08_urssaf_ecart").glob("*.pdf"))]

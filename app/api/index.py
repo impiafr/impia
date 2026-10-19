@@ -84,13 +84,23 @@ def _extract_pdf(data: bytes, name: str):
     """Text layer first (the same for every extractor); None when there is none to read."""
     from pypdf import PdfReader
     text = "\n".join((p.extract_text() or "") for p in PdfReader(io.BytesIO(data)).pages)
+    ocr_used = False
     if len(text.strip()) < MIN_TEXT_CHARS:
-        return None
+        # scan or photo: OCR through Mistral when a key exists, otherwise tell the user
+        from pipeline import extract_mistral
+        text = extract_mistral.ocr_pdf(data) if os.environ.get("MISTRAL_API_KEY") else ""
+        if len(text.strip()) < MIN_TEXT_CHARS:
+            return None
+        ocr_used = True
     if EXTRACTOR == "baseline":
         from pipeline import extract_baseline
-        return extract_baseline.extract_from_text(text, name)
-    from pipeline import extract_mistral
-    return extract_mistral.extract_from_text(extract_mistral.normalise_amounts(text), name)
+        doc = extract_baseline.extract_from_text(text, name)
+    else:
+        from pipeline import extract_mistral
+        doc = extract_mistral.extract_from_text(extract_mistral.normalise_amounts(text), name)
+    if ocr_used:
+        doc.notes.append("Document lu par OCR (scan ou photo) : vérifiez chaque montant avec l'original.")
+    return doc
 
 
 @app.get("/api/health")
