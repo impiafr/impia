@@ -66,6 +66,7 @@
     .q{display:grid;gap:14px}
     .q label.l{font-weight:500;font-size:15px;display:block;margin-bottom:6px}
     .seg{display:flex;flex-wrap:wrap;gap:6px;background:var(--soft);border-radius:12px;padding:4px;width:max-content;max-width:100%}
+    @media (max-width:480px){.seg{width:100%}.seg button{flex:1 1 calc(50% - 6px);text-align:center}}
     .seg button{border:0;background:transparent;border-radius:9px;padding:8px 14px;font:inherit;font-size:14px;color:var(--ink-2);cursor:pointer;transition:background 150ms ease,color 150ms ease,transform 160ms var(--ease-out)}
     .seg button[aria-pressed=true]{background:var(--paper);color:var(--ink);box-shadow:0 1px 3px rgba(20,19,32,.12)}
     .seg button:active{transform:scale(.97)}
