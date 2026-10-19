@@ -15,9 +15,10 @@
     @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0F0E16;--paper:#17161F;--ink:#F2F0F7;--ink-2:#B3B0C2;--muted:#817E92;--line:rgba(255,255,255,.08);--line-2:rgba(255,255,255,.14);--violet:#8B74FF;--violet-ink:#B4A4FF;--violet-soft:rgba(139,116,255,.16);--soft:#201F2B;
       --amber:#F2B84B;--amber-soft:rgba(242,184,75,.16);--green:#3FD38F;--green-soft:rgba(63,211,143,.14);--red:#F08C84;--red-soft:rgba(240,100,90,.16);--on-ink:#141320;--ink-hover:#DCD9E6;--glass:rgba(23,22,31,.6);
       --sky-a:#3B2C78;--sky-b:#6E3D73;--sky-c:#8C4D5C;--sky-d:#1B1A3A;--sky-glow:#2A2650;color-scheme:dark}}
-    @font-face{font-family:'Fraunces';src:url('https://impia.fr/fonts/Fraunces-normal.woff2') format('woff2');font-weight:300 600;font-display:swap}
-    @font-face{font-family:'Figtree';src:url('https://impia.fr/fonts/Figtree-normal.woff2') format('woff2');font-weight:400 600;font-display:swap}
-    @font-face{font-family:'Geist Mono';src:url('https://impia.fr/fonts/GeistMono-normal.woff2') format('woff2');font-weight:400 500;font-display:swap}
+    @font-face{font-family:'Fraunces';src:url('/fonts/Fraunces-normal.woff2') format('woff2');font-weight:300 600;font-display:swap}
+    @font-face{font-family:'Fraunces';src:url('/fonts/Fraunces-italic.woff2') format('woff2');font-style:italic;font-weight:300 600;font-display:swap}
+    @font-face{font-family:'Figtree';src:url('/fonts/Figtree-normal.woff2') format('woff2');font-weight:400 600;font-display:swap}
+    @font-face{font-family:'Geist Mono';src:url('/fonts/GeistMono-normal.woff2') format('woff2');font-weight:400 500;font-display:swap}
     *{box-sizing:border-box;margin:0;padding:0}
     body{background:var(--bg);color:var(--ink);font-family:var(--body);font-size:16px;line-height:1.55;padding:env(safe-area-inset-top,0px) 20px env(safe-area-inset-bottom,0px);-webkit-font-smoothing:antialiased}
     a{color:inherit;text-decoration:none}
@@ -33,12 +34,19 @@
     .lead{color:var(--ink-2);max-width:56ch;margin-inline:auto}
     .tag{display:inline-flex;align-items:center;gap:8px;height:30px;padding:0 12px;border-radius:999px;background:var(--glass);border:1px solid var(--line-2);font-size:13px;font-weight:500}
     .tag::before{content:'';width:6px;height:6px;border-radius:50%;background:var(--violet)}
-    .card{background:var(--paper);border:1px solid var(--line-2);border-radius:18px;padding:22px;margin-top:16px}
-    .step{display:flex;align-items:center;gap:10px;font-size:12px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted);font-weight:500;margin-bottom:12px}
-    .step b{font-family:var(--display);font-size:20px;color:var(--violet-ink);font-weight:400;letter-spacing:0;text-transform:none}
-    .drop{border:1.5px dashed var(--line-2);border-radius:14px;padding:28px 18px;text-align:center;color:var(--ink-2);cursor:pointer;transition:border-color 150ms ease,background 150ms ease}
+    .card{background:var(--paper);border:1px solid var(--line-2);border-radius:20px;padding:24px;margin-top:16px;box-shadow:0 1px 2px rgba(20,19,32,.04),0 12px 40px rgba(20,19,32,.06)}
+    .step{display:flex;align-items:center;gap:12px;margin-bottom:16px}
+    .step b{width:28px;height:28px;border-radius:50%;background:var(--violet-soft);color:var(--violet-ink);font-family:var(--mono);font-size:13px;font-weight:500;display:grid;place-items:center;flex-shrink:0}
+    .step span{font-family:var(--display);font-variation-settings:'opsz' 72,'SOFT' 30;font-size:22px;letter-spacing:-.01em}
+    .drop{display:grid;justify-items:center;gap:6px;border:1px dashed var(--line-2);border-radius:16px;padding:34px 20px 28px;text-align:center;color:var(--ink-2);cursor:pointer;background:var(--bg);transition:border-color 150ms ease,background 150ms ease,transform 160ms var(--ease-out)}
+    .drop svg{width:40px;height:40px;stroke:var(--violet);fill:none;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round;margin-bottom:6px;transition:transform 200ms var(--ease-out)}
     .drop.over,.drop:hover{border-color:var(--violet);background:var(--violet-soft)}
-    .drop strong{color:var(--ink);font-weight:500}
+    .drop.over svg{transform:translateY(-3px)}
+    .drop:active{transform:scale(.995)}
+    .drop strong{color:var(--ink);font-weight:500;font-size:17px}
+    .drop .or{font-size:14px}
+    .drop .or u{text-decoration:none;color:var(--violet-ink);font-weight:500}
+    .drop .hint{margin-top:10px;max-width:46ch}
     .drop input{display:none}
     .files{list-style:none;display:grid;gap:6px;margin-top:12px}
     .files li{display:grid;grid-template-columns:1fr auto auto;gap:10px;align-items:center;padding:9px 12px;border:1px solid var(--line);border-radius:10px;font-size:14px}
@@ -80,15 +88,18 @@
 
 <main class="wrap">
   <section class="card">
-    <div class="step"><b>1</b> Vos documents</div>
+    <div class="step"><b>1</b><span>Vos documents</span></div>
     <label class="drop" id="drop"><input type="file" id="file" multiple accept=".pdf,.csv,application/pdf,text/csv"/>
-      <strong>Déposez vos fichiers ici</strong> ou cliquez pour choisir<br/><span class="hint">PDF ou CSV · 20 fichiers max · 10 Mo chacun · factures, avoirs, relevés, export bancaire, récapitulatif URSSAF</span>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M12 11v6"/><path d="m9.5 13.5 2.5-2.5 2.5 2.5"/></svg>
+      <strong>Déposez vos fichiers ici</strong>
+      <span class="or">ou <u>choisissez-les</u> sur votre appareil</span>
+      <span class="hint">Factures, avoirs, relevés ou export bancaire, récapitulatif URSSAF.<br/>PDF ou CSV · 20 fichiers · 10 Mo chacun</span>
     </label>
     <ul class="files" id="files"></ul>
   </section>
 
   <section class="card">
-    <div class="step"><b>2</b> Votre situation</div>
+    <div class="step"><b>2</b><span>Votre situation</span></div>
     <div class="q">
       <div><span class="l">Votre activité</span>
         <div class="seg" id="act" role="group" aria-label="Activité">
