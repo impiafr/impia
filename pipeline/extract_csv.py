@@ -45,10 +45,13 @@ def _find(cols: list[str], *names: str) -> str | None:
 
 
 def extract(path: str) -> Document:
-    raw = open(path, encoding="utf-8-sig", errors="replace").read()
+    return extract_from_text(open(path, encoding="utf-8-sig", errors="replace").read(), path)
+
+
+def extract_from_text(raw: str, name: str) -> Document:
     dialect = csv.Sniffer().sniff(raw[:4000], delimiters=";,\t") if raw.strip() else csv.excel
     rows = list(csv.DictReader(io.StringIO(raw), dialect=dialect))
-    doc = Document(file=path, doc_type="bank_statement")
+    doc = Document(file=name, doc_type="bank_statement")
     if not rows:
         doc.notes.append("CSV vide"); return doc
     cols = list(rows[0].keys())

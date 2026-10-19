@@ -17,8 +17,8 @@ def eur(s: str) -> float:
     return float(s.replace(" ", "").replace(" ", "").replace(",", "."))
 
 
-def text_of(path: str) -> str:
-    return "\n".join((p.extract_text() or "") for p in PdfReader(path).pages)
+def text_of(path_or_stream) -> str:
+    return "\n".join((p.extract_text() or "") for p in PdfReader(path_or_stream).pages)
 
 
 def _issuer(t: str) -> Issuer:
@@ -45,9 +45,12 @@ def _line_category(label: str, activity: str) -> str:
 
 
 def extract(path: str) -> Document:
-    t = text_of(path)
+    return extract_from_text(text_of(path), path)
+
+
+def extract_from_text(t: str, name: str) -> Document:
     iss = _issuer(t)
-    doc = Document(file=path, doc_type="other", issuer=iss)
+    doc = Document(file=name, doc_type="other", issuer=iss)
     head = t.split("\n", 3)[1] if "\n" in t else t  # line after the SYNTHÉTIQUE stamp
 
     if head.startswith("FACTURE") or head.startswith("AVOIR"):

@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover"/>
+  <title>Impia · Vérifier ma 2042-C-PRO</title>
+  <meta name="description" content="Déposez vos factures, relevés et documents URSSAF : Impia calcule votre chiffre d'affaires encaissé, indique la bonne case de la 2042-C-PRO et signale les incohérences. Rien n'est conservé."/>
+  <meta name="robots" content="noindex"/>
+  <link rel="icon" href="https://impia.fr/favicon.svg" type="image/svg+xml"/>
+  <style>
+    :root{--bg:#F7F6F9;--paper:#fff;--ink:#141320;--ink-2:#5A5870;--muted:#8C8A9E;--line:rgba(20,19,32,.08);--line-2:rgba(20,19,32,.14);--violet:#6B4EFF;--violet-ink:#5238E0;--violet-soft:#EEEAFF;--soft:#F2F1F6;
+      --amber:#C9790A;--amber-soft:#FFF2DC;--green:#1E9D63;--green-soft:#E3F6EC;--red:#C0392B;--red-soft:#FDECEA;--on-ink:#fff;--ink-hover:#2A2840;--glass:rgba(255,255,255,.6);
+      --sky-a:#B9A6FF;--sky-b:#F4B4C9;--sky-c:#FFD5B5;--sky-d:#CFE3FF;--sky-glow:#fff;
+      --display:'Fraunces',Georgia,serif;--body:'Figtree',-apple-system,'Segoe UI',sans-serif;--mono:'Geist Mono',Consolas,monospace;--ease-out:cubic-bezier(.23,1,.32,1);color-scheme:light}
+    @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0F0E16;--paper:#17161F;--ink:#F2F0F7;--ink-2:#B3B0C2;--muted:#817E92;--line:rgba(255,255,255,.08);--line-2:rgba(255,255,255,.14);--violet:#8B74FF;--violet-ink:#B4A4FF;--violet-soft:rgba(139,116,255,.16);--soft:#201F2B;
+      --amber:#F2B84B;--amber-soft:rgba(242,184,75,.16);--green:#3FD38F;--green-soft:rgba(63,211,143,.14);--red:#F08C84;--red-soft:rgba(240,100,90,.16);--on-ink:#141320;--ink-hover:#DCD9E6;--glass:rgba(23,22,31,.6);
+      --sky-a:#3B2C78;--sky-b:#6E3D73;--sky-c:#8C4D5C;--sky-d:#1B1A3A;--sky-glow:#2A2650;color-scheme:dark}}
+    @font-face{font-family:'Fraunces';src:url('https://impia.fr/fonts/Fraunces-normal.woff2') format('woff2');font-weight:300 600;font-display:swap}
+    @font-face{font-family:'Figtree';src:url('https://impia.fr/fonts/Figtree-normal.woff2') format('woff2');font-weight:400 600;font-display:swap}
+    @font-face{font-family:'Geist Mono';src:url('https://impia.fr/fonts/GeistMono-normal.woff2') format('woff2');font-weight:400 500;font-display:swap}
+    *{box-sizing:border-box;margin:0;padding:0}
+    body{background:var(--bg);color:var(--ink);font-family:var(--body);font-size:16px;line-height:1.55;padding:env(safe-area-inset-top,0px) 20px env(safe-area-inset-bottom,0px);-webkit-font-smoothing:antialiased}
+    a{color:inherit;text-decoration:none}
+    .wrap{max-width:760px;margin-inline:auto}
+    .nav{display:flex;align-items:center;justify-content:space-between;height:64px;max-width:1080px;margin-inline:auto}
+    .logo{font-family:var(--display);font-size:28px;font-weight:500;letter-spacing:-.02em;font-variation-settings:'opsz' 144,'SOFT' 50}
+    .logo i{font-style:normal;position:relative}.logo i::before{content:'';position:absolute;top:.17em;left:.09em;width:.2em;height:.2em;border-radius:.045em;background:var(--violet)}
+    .nav small{font-size:13px;color:var(--muted)}
+    .hero{position:relative;margin-inline:-20px;padding:40px 20px 28px;text-align:center;overflow:hidden}
+    .sky{position:absolute;inset:0;z-index:-1;background:radial-gradient(900px 400px at 50% -10%,var(--sky-glow) 0%,transparent 60%),linear-gradient(180deg,var(--sky-d),var(--sky-a) 45%,var(--sky-b) 100%);mask-image:linear-gradient(180deg,#000 55%,transparent);-webkit-mask-image:linear-gradient(180deg,#000 55%,transparent)}
+    h1{font-family:var(--display);font-weight:400;font-variation-settings:'opsz' 144,'SOFT' 30;font-size:clamp(34px,5.5vw,52px);line-height:1.04;letter-spacing:-.015em;margin:10px auto 10px;max-width:18ch;text-wrap:balance}
+    h1 em{font-style:italic;color:var(--violet-ink)}
+    .lead{color:var(--ink-2);max-width:56ch;margin-inline:auto}
+    .tag{display:inline-flex;align-items:center;gap:8px;height:30px;padding:0 12px;border-radius:999px;background:var(--glass);border:1px solid var(--line-2);font-size:13px;font-weight:500}
+    .tag::before{content:'';width:6px;height:6px;border-radius:50%;background:var(--violet)}
+    .card{background:var(--paper);border:1px solid var(--line-2);border-radius:18px;padding:22px;margin-top:16px}
+    .step{display:flex;align-items:center;gap:10px;font-size:12px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted);font-weight:500;margin-bottom:12px}
+    .step b{font-family:var(--display);font-size:20px;color:var(--violet-ink);font-weight:400;letter-spacing:0;text-transform:none}
+    .drop{border:1.5px dashed var(--line-2);border-radius:14px;padding:28px 18px;text-align:center;color:var(--ink-2);cursor:pointer;transition:border-color 150ms ease,background 150ms ease}
+    .drop.over,.drop:hover{border-color:var(--violet);background:var(--violet-soft)}
+    .drop strong{color:var(--ink);font-weight:500}
+    .drop input{display:none}
+    .files{list-style:none;display:grid;gap:6px;margin-top:12px}
+    .files li{display:grid;grid-template-columns:1fr auto auto;gap:10px;align-items:center;padding:9px 12px;border:1px solid var(--line);border-radius:10px;font-size:14px}
+    .files li span.n{overflow-wrap:anywhere}
+    .files li small{color:var(--muted);font-family:var(--mono);font-size:12px;white-space:nowrap}
+    .files li .st{font-size:12px;padding:3px 8px;border-radius:999px;background:var(--soft);color:var(--ink-2);white-space:nowrap}
+    .files li .st.ok{background:var(--green-soft);color:var(--green)}.files li .st.err{background:var(--red-soft);color:var(--red)}.files li .st.run{background:var(--violet-soft);color:var(--violet-ink)}
+    .files li button{background:none;border:0;color:var(--muted);cursor:pointer;font-size:16px;line-height:1;padding:2px 4px}
+    .q{display:grid;gap:14px}
+    .q label.l{font-weight:500;font-size:15px;display:block;margin-bottom:6px}
+    .seg{display:flex;flex-wrap:wrap;gap:6px;background:var(--soft);border-radius:12px;padding:4px;width:max-content;max-width:100%}
+    .seg button{border:0;background:transparent;border-radius:9px;padding:8px 14px;font:inherit;font-size:14px;color:var(--ink-2);cursor:pointer;transition:background 150ms ease,color 150ms ease,transform 160ms var(--ease-out)}
+    .seg button[aria-pressed=true]{background:var(--paper);color:var(--ink);box-shadow:0 1px 3px rgba(20,19,32,.12)}
+    .seg button:active{transform:scale(.97)}
+    .hint{font-size:13px;color:var(--muted);margin-top:4px}
+    .btn{display:inline-flex;align-items:center;justify-content:center;height:48px;padding:0 24px;border-radius:999px;background:var(--ink);color:var(--on-ink);font:inherit;font-weight:500;font-size:16px;border:0;cursor:pointer;transition:transform 160ms var(--ease-out),background 200ms ease,opacity 200ms ease}
+    .btn:hover{background:var(--ink-hover)}.btn:active{transform:scale(.97)}.btn:disabled{opacity:.45;cursor:not-allowed;transform:none}
+    .btn.ghost{background:transparent;color:var(--ink);border:1px solid var(--line-2)}.btn.ghost:hover{background:var(--soft)}
+    .actions{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:16px}
+    .msg{font-size:14px;padding:10px 14px;border-radius:10px;margin-top:12px;display:none}
+    .msg.err{display:block;background:var(--red-soft);color:var(--red)}.msg.info{display:block;background:var(--violet-soft);color:var(--violet-ink)}
+    #recap{margin-top:16px;display:none}
+    #recap iframe{width:100%;border:1px solid var(--line-2);border-radius:18px;background:#fff;min-height:70vh}
+    .fine{font-size:12.5px;color:var(--muted);margin-top:24px;line-height:1.6}
+    footer{padding-block:28px;font-size:12.5px;color:var(--muted);text-align:center}
+    footer a{color:var(--ink-2);margin:0 6px}
+    @media (prefers-reduced-motion:reduce){*{transition-duration:.01ms!important}}
+    :focus-visible{outline:2px solid var(--violet);outline-offset:2px}
+  </style>
+</head>
+<body>
+<nav class="nav"><a href="https://impia.fr" class="logo"><i>i</i>mpia</a><small>bêta privée · rien n'est conservé</small></nav>
+
+<header class="hero"><div class="sky" aria-hidden="true"></div>
+  <span class="tag">Revenus 2026 · déclaration 2027</span>
+  <h1>Vérifiez votre 2042-C-PRO <em>à partir de vos documents.</em></h1>
+  <p class="lead">Déposez vos factures, relevés bancaires et récapitulatifs URSSAF de l'année. Chaque document est lu, puis oublié : rien n'est enregistré sur nos serveurs.</p>
+</header>
+
+<main class="wrap">
+  <section class="card">
+    <div class="step"><b>1</b> Vos documents</div>
+    <label class="drop" id="drop"><input type="file" id="file" multiple accept=".pdf,.csv,application/pdf,text/csv"/>
+      <strong>Déposez vos fichiers ici</strong> ou cliquez pour choisir<br/><span class="hint">PDF ou CSV · 20 fichiers max · 10 Mo chacun · factures, avoirs, relevés, export bancaire, récapitulatif URSSAF</span>
+    </label>
+    <ul class="files" id="files"></ul>
+  </section>
+
+  <section class="card">
+    <div class="step"><b>2</b> Votre situation</div>
+    <div class="q">
+      <div><span class="l">Votre activité</span>
+        <div class="seg" id="act" role="group" aria-label="Activité">
+          <button type="button" data-v="prestations" aria-pressed="true">Prestations (BIC)</button>
+          <button type="button" data-v="ventes" aria-pressed="false">Ventes</button>
+          <button type="button" data-v="bnc" aria-pressed="false">Libérale (BNC)</button>
+          <button type="button" data-v="mixte" aria-pressed="false">Mixte</button>
+        </div>
+        <p class="hint">Telle qu'elle apparaît sur votre espace URSSAF. « Mixte » = ventes et prestations.</p>
+      </div>
+      <div><span class="l">Versement libératoire de l'impôt sur le revenu</span>
+        <div class="seg" id="vl" role="group" aria-label="Versement libératoire">
+          <button type="button" data-v="non" aria-pressed="true">Non</button>
+          <button type="button" data-v="oui" aria-pressed="false">Oui</button>
+          <button type="button" data-v="?" aria-pressed="false">Je ne sais pas</button>
+        </div>
+        <p class="hint">Indiqué sur vos déclarations URSSAF. Si vous ne savez pas, Impia lira vos documents et le signalera.</p>
+      </div>
+    </div>
+  </section>
+
+  <div class="actions">
+    <button class="btn" id="go" disabled>Analyser</button>
+    <button class="btn ghost" id="clear" type="button">Tout effacer</button>
+    <span class="hint" id="count"></span>
+  </div>
+  <div class="msg" id="msg"></div>
+
+  <section id="recap">
+    <div class="actions" style="margin:0 0 10px">
+      <button class="btn" id="print" type="button">Télécharger en PDF</button>
+      <span class="hint">Le récapitulatif n'existe que dans cette page. Fermez l'onglet et il disparaît.</span>
+    </div>
+    <iframe id="frame" title="Récapitulatif 2042-C-PRO"></iframe>
+  </section>
+
+  <p class="fine">Impia ne constitue pas un conseil fiscal. Le récapitulatif est une aide à la vérification : vous restez responsable de votre déclaration. Les documents sont traités en mémoire le temps de la lecture, en Europe, puis supprimés ; aucun contenu n'est journalisé.</p>
+</main>
+<footer><a href="https://impia.fr">impia.fr</a><a href="https://impia.fr/mentions-legales.html">Mentions légales</a><a href="https://impia.fr/confidentialite.html">Confidentialité</a></footer>
+
+<script>
+(function(){
+  var MAX=20, MAXB=10*1024*1024, state={files:[],act:'prestations',vl:'non',docs:[]};
+  var $=function(id){return document.getElementById(id)};
+  var drop=$('drop'),input=$('file'),list=$('files'),go=$('go'),msg=$('msg'),count=$('count'),recap=$('recap'),frame=$('frame');
+
+  function say(text,kind){msg.textContent=text||'';msg.className='msg'+(text?' '+kind:'');}
+  function fmt(b){return b>1048576?(b/1048576).toFixed(1)+' Mo':Math.round(b/1024)+' Ko'}
+  function render(){
+    list.innerHTML='';
+    state.files.forEach(function(f,i){
+      var li=document.createElement('li');
+      li.innerHTML='<span class="n"></span><small></small><span class="st"></span><button type="button" aria-label="Retirer">×</button>';
+      li.querySelector('.n').textContent=f.file.name; li.querySelector('small').textContent=fmt(f.file.size);
+      var st=li.querySelector('.st'); st.textContent=f.status==='ok'?'lu':f.status==='err'?(f.error||'erreur'):f.status==='run'?'lecture…':'en attente'; st.className='st '+(f.status||'');
+      li.querySelector('button').addEventListener('click',function(){state.files.splice(i,1);render();});
+      list.appendChild(li);
+    });
+    go.disabled=!state.files.length; count.textContent=state.files.length?state.files.length+' fichier'+(state.files.length>1?'s':''):'';
+  }
+  function add(files){
+    say('');
+    Array.prototype.forEach.call(files,function(file){
+      var ext=(file.name.split('.').pop()||'').toLowerCase();
+      if(ext!=='pdf'&&ext!=='csv'){say('« '+file.name+' » : formats acceptés PDF ou CSV.','err');return;}
+      if(file.size>MAXB){say('« '+file.name+' » dépasse 10 Mo.','err');return;}
+      if(state.files.length>=MAX){say('20 fichiers maximum par analyse.','err');return;}
+      if(state.files.some(function(f){return f.file.name===file.name&&f.file.size===file.size}))return;
+      state.files.push({file:file,status:''});
+    });
+    render();
+  }
+  input.addEventListener('change',function(){add(input.files);input.value='';});
+  ['dragenter','dragover'].forEach(function(ev){drop.addEventListener(ev,function(e){e.preventDefault();drop.classList.add('over')})});
+  ['dragleave','drop'].forEach(function(ev){drop.addEventListener(ev,function(e){e.preventDefault();drop.classList.remove('over')})});
+  drop.addEventListener('drop',function(e){add(e.dataTransfer.files)});
+
+  function seg(id,key){var s=$(id);s.querySelectorAll('button').forEach(function(b){b.addEventListener('click',function(){
+    s.querySelectorAll('button').forEach(function(x){x.setAttribute('aria-pressed',x===b)});state[key]=b.dataset.v;})});}
+  seg('act','act');seg('vl','vl');
+
+  async function extractOne(f){
+    f.status='run';render();
+    var fd=new FormData();fd.append('file',f.file,f.file.name);
+    try{
+      var r=await fetch('/api/extract',{method:'POST',body:fd});
+      var j=await r.json();
+      if(!r.ok){f.status='err';f.error=j.error||('erreur '+r.status);return null;}
+      f.status='ok';return j.document;
+    }catch(e){f.status='err';f.error='réseau';return null;}
+    finally{render();}
+  }
+  go.addEventListener('click',async function(){
+    go.disabled=true;say('Lecture des documents…','info');recap.style.display='none';state.docs=[];
+    for(var i=0;i<state.files.length;i++){var d=await extractOne(state.files[i]);if(d)state.docs.push(d);}
+    var failed=state.files.filter(function(f){return f.status==='err'}).length;
+    if(!state.docs.length){say('Aucun document n’a pu être lu.','err');go.disabled=false;return;}
+    say('Calcul des cases…','info');
+    try{
+      var r=await fetch('/api/compute',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({documents:state.docs,activity:state.act,vl:state.vl==='oui'?true:state.vl==='non'?false:null,year:2026})});
+      var j=await r.json();
+      if(!r.ok){say(j.error||('erreur '+r.status),'err');go.disabled=false;return;}
+      frame.srcdoc=j.html;recap.style.display='block';
+      say(failed?failed+' document'+(failed>1?'s':'')+' non lu'+(failed>1?'s':'')+' : le récapitulatif est calculé sans.':'','info');
+      recap.scrollIntoView({behavior:'smooth',block:'start'});
+    }catch(e){say('Erreur réseau pendant le calcul.','err');}
+    go.disabled=false;
+  });
+  $('print').addEventListener('click',function(){frame.contentWindow.focus();frame.contentWindow.print();});
+  $('clear').addEventListener('click',function(){state.files=[];state.docs=[];frame.srcdoc='';recap.style.display='none';say('');render();});
+  render();
+})();
+</script>
+</body>
+</html>

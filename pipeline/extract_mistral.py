@@ -50,8 +50,9 @@ def normalise_amounts(text: str) -> str:
     return _AMOUNT.sub(lambda m: f"{m.group(1)}{m.group(2).replace(' ', '').replace(chr(0x202f), '').replace(chr(0xa0), '')}.{m.group(3)} EUR", text)
 
 
-def pdf_text(path: str) -> str:
-    return normalise_amounts("\n".join((p.extract_text() or "") for p in PdfReader(path).pages))
+def pdf_text(path_or_stream) -> str:
+    """Text layer of a PDF, amounts normalised. Accepts a path or a binary stream (the app passes bytes)."""
+    return normalise_amounts("\n".join((p.extract_text() or "") for p in PdfReader(path_or_stream).pages))
 
 
 def _call(messages: list[dict]) -> str:
@@ -84,13 +85,21 @@ def extract(path: str) -> Document:
     cached = _cache_get(path)
     if cached is not None:
         return document_from_dict(cached, path)
-    text = pdf_text(path)
+    doc = extract_from_text(pdf_text(path), os.path.basename(path))
+    doc.file = path
+    if doc.doc_type != "other" or doc.confidence > 0:
+        _cache_put(path, doc)
+    return doc
+
+
+def extract_from_text(text: str, name: str) -> Document:
+    """The model call on already-extracted text (the app receives bytes and never touches the disk)."""
     if len(text.strip()) < 40:
-        d = Document(file=path, doc_type="other", confidence=0.0)
+        d = Document(file=name, doc_type="other", confidence=0.0)
         d.notes.append("PDF sans texte (scan ?) : OCR nécessaire")
         return d
     messages = [{"role": "system", "content": SYSTEM},
-                {"role": "user", "content": f"Nom du fichier : {os.path.basename(path)}\n\nTEXTE DU DOCUMENT :\n{text[:12000]}"}]
+                {"role": "user", "content": f"Nom du fichier : {name}\n\nTEXTE DU DOCUMENT :\n{text[:12000]}"}]
     raw = _call(messages)
     try:
         data = json.loads(raw)
@@ -98,7 +107,7 @@ def extract(path: str) -> Document:
         messages.append({"role": "assistant", "content": raw})
         messages.append({"role": "user", "content": "Ce n'était pas du JSON valide. Renvoie uniquement l'objet JSON."})
         data = json.loads(_call(messages))
-    doc = document_from_dict(data, path)
+    doc = document_from_dict(data, name)
     # One document, one nature: drop blocks that don't match the doc_type (small models fill them anyway).
     if doc.doc_type != "bank_statement":
         doc.bank = None
@@ -107,7 +116,6 @@ def extract(path: str) -> Document:
     if doc.doc_type != "urssaf_recap":
         doc.urssaf = None
     _fix_bank_signs(doc)
-    _cache_put(path, doc)
     return doc
 
 

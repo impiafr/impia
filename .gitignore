@@ -7,6 +7,9 @@
 !CONTRIBUTING.md
 !pipeline/
 !pipeline/**
+!app/
+!app/**
+app/**/__pycache__/
 pipeline/.cache/
 pipeline/__pycache__/
 !testset/
