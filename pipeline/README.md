@@ -64,6 +64,6 @@ Expect it to be slower (a few seconds per document) and less accurate than `mist
 
 ## Not done yet
 
-- Scanned PDFs / photos: `extract_mistral.py` flags them; needs Mistral OCR (Pixtral / Document AI) later.
+- Scanned PDFs / photos: the CLI flags them; the app sends them through Mistral OCR (`extract_mistral.ocr_pdf`, cloud key needed) and marks the document "lu par OCR". Not yet exercised against the live OCR endpoint.
 - Real bank exports (CSV from Qonto/Shine/banks) are easier than PDFs: add a CSV reader before the beta.
 - Several declarants (5LO/5MO columns): out of scope for the beta.

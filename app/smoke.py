@@ -3,16 +3,21 @@ and compares the boxes with the expected values.
 
   python -m app.smoke http://localhost:8765
   python -m app.smoke https://app.impia.fr --cases 01_services_simple 08_urssaf_ecart 14_ventes_avoir_csv
+  python -m app.smoke https://app.impia.fr --pause 1      # stay well under the 60 requests/minute limit
 
-Only synthetic documents are ever sent. Exit code 1 when a case fails.
+Only synthetic documents are ever sent. Exit code 1 when a case fails. Output is flushed line by line so a
+redirected log can be followed while the run is in progress.
 """
 from __future__ import annotations
-import argparse, csv, json, sys, time, uuid, urllib.request
+import argparse, csv, functools, json, sys, time, urllib.error, urllib.request
 from pathlib import Path
+from urllib.parse import quote
 
+print = functools.partial(print, flush=True)
 ROOT = Path(__file__).resolve().parents[1]
 SETS = [(ROOT / "testset" / "cases", ROOT / "testset" / "expected.csv"),
-        (ROOT / "testset" / "cases_v2", ROOT / "testset" / "expected_v2.csv")]
+        (ROOT / "testset" / "cases_v2", ROOT / "testset" / "expected_v2.csv"),
+        (ROOT / "testset" / "cases_v3", ROOT / "testset" / "expected_v3.csv")]
 ANSWERS = {   # what a tester would click for each synthetic case: (activity, vl)
     "01_services_simple": ("prestations", False), "02_ventes_cutoff_fin_annee": ("ventes", False),
     "03_bnc_report_annee_precedente": ("bnc", False), "04_mixte_ventes_services": ("mixte", False),
@@ -20,15 +25,16 @@ ANSWERS = {   # what a tester would click for each synthetic case: (activity, vl
     "08_urssaf_ecart": ("bnc", False), "09_tva_et_avoir": ("prestations", False), "10_acompte_partiel": ("prestations", False),
     "11_multiligne_tva_acomptes": ("prestations", False), "12_bnc_honoraires_vl_mensuel": ("bnc", True),
     "13_acompte_solde_2027": ("prestations", False), "14_ventes_avoir_csv": ("ventes", False),
+    "15_neobank_ref_client": ("bnc", False), "16_mixte_tva_acompte": ("mixte", False), "17_vl_bnc_cutoff": ("bnc", True),
 }
 
 
-def post_file(base: str, path: Path) -> dict | None:
-    boundary = uuid.uuid4().hex
+def post_file(base: str, path: Path, pause: float) -> dict | None:
+    """Exactly what the page sends: the raw file as the body, its name percent-encoded in a header."""
     ctype = "text/csv" if path.suffix.lower() == ".csv" else "application/pdf"
-    body = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{path.name}\"\r\n"
-            f"Content-Type: {ctype}\r\n\r\n").encode() + path.read_bytes() + f"\r\n--{boundary}--\r\n".encode()
-    req = urllib.request.Request(base + "/api/extract", data=body, headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
+    req = urllib.request.Request(base + "/api/extract", data=path.read_bytes(),
+                                 headers={"Content-Type": ctype, "X-Impia-Filename": quote(path.name)})
+    time.sleep(pause)
     try:
         with urllib.request.urlopen(req, timeout=180) as r:
             return json.load(r)["document"]
@@ -40,24 +46,31 @@ def post_file(base: str, path: Path) -> dict | None:
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("base")
-    ap.add_argument("--cases", nargs="*", help="case folder names; default: all 14")
+    ap.add_argument("--cases", nargs="*", help="case folder names; default: all 17")
+    ap.add_argument("--pause", type=float, default=0.0, help="seconds to wait before each request")
     a = ap.parse_args()
     base = a.base.rstrip("/")
     with urllib.request.urlopen(base + "/api/health", timeout=30) as r:
         print("health:", json.load(r))
     expected = {}
     for cases_dir, exp in SETS:
-        for row in csv.DictReader(open(exp, encoding="utf-8")):
-            expected[row["case"]] = (cases_dir / row["case"], {k: float(v) for k, v in (p.split("=") for p in row["boxes"].split("; ") if p)}, bool(row["flag"]))
+        if not exp.exists():
+            continue
+        with open(exp, encoding="utf-8") as f:
+            for row in csv.DictReader(f):
+                boxes = {k: float(v) for k, v in (p.split("=") for p in row["boxes"].split("; ") if p)}
+                must_flag = row["flag"].strip().lower() not in ("", "0", "false", "non", "no")
+                expected[row["case"]] = (cases_dir / row["case"], boxes, must_flag)
     wanted = a.cases or list(expected)
     passed = 0
     for name in wanted:
         folder, boxes, must_flag = expected[name]
         act, vl = ANSWERS.get(name, (None, None))
         t0 = time.time()
-        docs = [d for p in sorted(list(folder.glob("*.pdf")) + list(folder.glob("*.csv"))) if (d := post_file(base, p))]
+        docs = [d for p in sorted(list(folder.glob("*.pdf")) + list(folder.glob("*.csv"))) if (d := post_file(base, p, a.pause))]
         req = urllib.request.Request(base + "/api/compute", data=json.dumps({"documents": docs, "activity": act, "vl": vl, "year": 2026}).encode(),
                                      headers={"Content-Type": "application/json"})
+        time.sleep(a.pause)
         with urllib.request.urlopen(req, timeout=120) as r:
             res = json.load(r)["result"]
         got = {k: v for k, v in res["boxes"].items() if v}

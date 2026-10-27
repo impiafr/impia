@@ -22,3 +22,4 @@ testset/csv/
 __pycache__/
 .env
 app/public/_test/
+testset/*.log

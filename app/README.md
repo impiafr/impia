@@ -6,7 +6,7 @@ One page, two endpoints, nothing stored. Spec: `strategy/app-spec.md` (private) 
 
 ```powershell
 cd impia
-pip install -r requirements.txt uvicorn
+pip install -r requirements-dev.txt
 # with Ollama (no key):
 $env:IMPIA_LLM_URL="http://localhost:11434/v1/chat/completions"; $env:IMPIA_MISTRAL_MODEL="mistral"
 # or with Mistral's API:
@@ -19,16 +19,18 @@ Open http://localhost:8765. `IMPIA_EXTRACTOR=baseline` uses the deterministic te
 ## Tests
 
 ```bash
-python -m unittest app.test_api        # HTTP seam, no model needed
+python -m unittest app.test_api              # HTTP seam, no model needed (httpx + reportlab from requirements-dev.txt)
+python -m app.smoke http://localhost:8765    # the 17 synthetic cases through a running instance (needs a model)
 ```
 
 ## Deploy (Vercel)
 
-Project from this repo, **root directory = the repo root** (the function imports `pipeline/`), Python runtime, region `fra1` (`vercel.json` at the root), environment variable `MISTRAL_API_KEY`. The function serves the page as well (`/` → `app/api/index`). Domain: `app.impia.fr`. `maxDuration` is 60 s per call; the page calls the API once per document, so a dossier of 20 documents never hits the limit.
+Project from this repo, **root directory = the repo root** (the function imports `pipeline/`), Python runtime, region `fra1` (Frankfurt; `vercel.json` at the root), environment variable `MISTRAL_API_KEY`. The function serves the page as well (`/` → `app/api/index`). Domain: `app.impia.fr`. `maxDuration` is 60 s per call; the page calls the API once per document, and model calls stop at `IMPIA_REQUEST_BUDGET_S` (50 s on Vercel) so a slow model gives a clean 503 instead of a platform timeout.
 
 ## What the API promises
 
-- `POST /api/extract`: PDF or CSV, ≤ 10 MB. 415 for other types, 413 above the limit, 422 `"unreadable"` for a corrupt file. A PDF without a text layer (scan, photo) goes through Mistral OCR when `MISTRAL_API_KEY` is set (the document comes back with an "OCR" warning); without a key it is a 422 with `reason: "scan"`. The bytes are dropped at the end of the request. The OCR call is mocked in the tests and has not yet been exercised against the live endpoint.
-- `POST /api/compute`: `{documents, activity, vl, year}` → `{result, html}`. `activity` is one of `ventes`, `prestations`, `bnc`, `mixte` (or free text); `vl` true/false/null. Up to 20 documents.
-- Every response carries `Cache-Control: no-store`.
-- Abuse protection: 60 requests per minute per client on `/api/*` (429 beyond), compute bodies above 2 MB refused (413). The limiter is in memory, per instance; it is a first line, not a guarantee.
+- `POST /api/extract`: the file (PDF or CSV) is the raw request body, its name percent-encoded in the `X-Impia-Filename` header. ≤ 4 MB (Vercel refuses larger bodies anyway; the page says the same). The body is read into memory by `index.py` itself, never through a temporary file, and dropped with the request. Answers: 415 other types (`type`), 413 above the limit (`size`), 422 corrupt file (`unreadable`), 422 PDF without a text layer when no OCR key is set (`scan`), 503 when the model endpoint cannot be used (`model`). A PDF without a text layer goes through Mistral OCR when `MISTRAL_API_KEY` is set (the document comes back with an "OCR" warning; the OCR call is mocked in the tests).
+- `POST /api/compute`: `{documents, activity, vl, year}` → `{result, html}`. `activity` is one of `ventes`, `prestations`, `bnc`, `mixte` (or free text); `vl` true/false/null; `year` 2000–2100. Up to 20 documents, 2 MB. Malformed input is a 422 `invalid`, never a 500 that would put the content in a traceback.
+- Every error is `{"error": "<one French line>", "reason": "<stable code>"}`; no exception names reach the user, only exception types reach the logs.
+- Every response carries `Cache-Control: no-store` (fonts excepted) and `X-Content-Type-Options: nosniff`; the page carries `X-Frame-Options: DENY`; the récapitulatif is shown in an iframe sandboxed without scripts.
+- Abuse protection: 60 requests per minute per client on `/api/*` (429 beyond). `X-Forwarded-For` is only trusted on Vercel or with `IMPIA_TRUST_PROXY=1`; self-hosters behind no proxy are not spoofable. The limiter is in memory, per instance; it is a first line, not a guarantee.

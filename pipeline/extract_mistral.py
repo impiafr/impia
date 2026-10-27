@@ -1,11 +1,12 @@
 """Production extractor: one Mistral call per document, JSON output matching schema.Document.
 
-Needs MISTRAL_API_KEY in the environment. Text is pulled from the PDF with pypdf; scanned PDFs
-(no text layer) are flagged, to be handled later with Mistral OCR.
+Needs MISTRAL_API_KEY in the environment. Text is pulled from the PDF with pypdf; a PDF without a text layer
+(scan, photo) is flagged by the CLI and OCR'd by the app through ocr_pdf() (Mistral OCR, cloud only).
 Cost control: mistral-small by default, temperature 0, one retry on invalid JSON.
+Time budget: the app calls set_deadline() per request so retries never outlive the hosting limit.
 """
 from __future__ import annotations
-import json, os, re, urllib.request
+import contextvars, json, os, re, time, urllib.error, urllib.request
 from pypdf import PdfReader
 from .schema import Document, document_from_dict
 
@@ -13,6 +14,25 @@ MODEL = os.environ.get("IMPIA_MISTRAL_MODEL", "mistral-small-latest")
 # Any OpenAI-compatible chat endpoint works: Mistral's API by default, or a local Ollama
 # (IMPIA_LLM_URL=http://localhost:11434/v1/chat/completions, IMPIA_MISTRAL_MODEL=mistral, no key needed).
 URL = os.environ.get("IMPIA_LLM_URL", "https://api.mistral.ai/v1/chat/completions")
+MIN_TEXT_CHARS = 40   # below this, a PDF has no usable text layer (scan, photo)
+
+
+class ModelUnavailable(RuntimeError):
+    """The model endpoint could not be used (no key, HTTP failure, time budget exhausted): not the document's fault."""
+
+
+_DEADLINE: contextvars.ContextVar = contextvars.ContextVar("impia_llm_deadline", default=None)
+
+
+def set_deadline(seconds: float) -> None:
+    """Time budget for every model call made from now on in this context (the app sets it once per request)."""
+    _DEADLINE.set(time.monotonic() + seconds)
+
+
+def _remaining(default: float) -> float:
+    """Seconds a single call may take: `default`, or less when a deadline is set."""
+    d = _DEADLINE.get()
+    return default if d is None else max(0.0, min(default, d - time.monotonic()))
 
 SYSTEM = """Tu es un extracteur de données pour la déclaration de revenus des micro-entrepreneurs français.
 Tu reçois le texte d'UN document PDF. Tu renvoies UNIQUEMENT un objet JSON, sans commentaire, avec ce schéma :
@@ -64,8 +84,14 @@ def ocr_pdf(data: bytes) -> str:
     body = json.dumps({"model": OCR_MODEL, "document": {"type": "document_url",
                        "document_url": "data:application/pdf;base64," + base64.b64encode(data).decode()}}).encode()
     req = urllib.request.Request(OCR_URL, data=body, headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=120) as r:
-        pages = json.load(r).get("pages", [])
+    timeout = _remaining(120)
+    if timeout < 1:
+        raise ModelUnavailable("time budget exhausted before OCR")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            pages = json.load(r).get("pages", [])
+    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError) as e:
+        raise ModelUnavailable(f"OCR endpoint failed: {type(e).__name__}") from None
     return normalise_amounts("\n".join(p.get("markdown", "") for p in pages))
 
 
@@ -78,26 +104,29 @@ def _call(messages: list[dict]) -> str:
     key = os.environ.get("MISTRAL_API_KEY", "")
     local = "localhost" in URL or "127.0.0.1" in URL
     if not key and not local:
-        raise RuntimeError("MISTRAL_API_KEY manquante (ou IMPIA_LLM_URL vers un Ollama local)")
+        raise ModelUnavailable("MISTRAL_API_KEY manquante (ou IMPIA_LLM_URL vers un Ollama local)")
     body = json.dumps({"model": MODEL, "temperature": 0, "response_format": {"type": "json_object"},
                        "messages": messages}).encode()
     headers = {"Content-Type": "application/json"}
     if key:
         headers["Authorization"] = f"Bearer {key}"
-    import time, urllib.error
     last = None
-    for attempt in range(4):                      # transient 5xx / timeouts: retry with backoff
+    for attempt in range(4):                      # transient 5xx / timeouts: retry with backoff, inside the time budget
+        timeout = _remaining(300 if local else 60)
+        if timeout < 1:
+            break
         try:
             req = urllib.request.Request(URL, data=body, headers=headers)
-            with urllib.request.urlopen(req, timeout=300 if local else 60) as r:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
                 return json.load(r)["choices"][0]["message"]["content"]
         except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError) as e:
+            last = e
             code = getattr(e, "code", None)
             if code is not None and 400 <= code < 500 and code != 429:
-                raise                              # our fault (bad key, bad request): don't retry
-            last = e
-            time.sleep(2 * (attempt + 1))
-    raise RuntimeError(f"LLM endpoint failed after 4 attempts: {last}")
+                break                              # our fault (bad key, bad request): retrying would not help
+            time.sleep(min(2 * (attempt + 1), _remaining(10)))
+    detail = f"{type(last).__name__} {getattr(last, 'code', '')}".strip() if last else "time budget exhausted"
+    raise ModelUnavailable(f"LLM endpoint failed: {detail}")
 
 
 def extract(path: str) -> Document:
@@ -113,7 +142,7 @@ def extract(path: str) -> Document:
 
 def extract_from_text(text: str, name: str) -> Document:
     """The model call on already-extracted text (the app receives bytes and never touches the disk)."""
-    if len(text.strip()) < 40:
+    if len(text.strip()) < MIN_TEXT_CHARS:
         d = Document(file=name, doc_type="other", confidence=0.0)
         d.notes.append("PDF sans texte (scan ?) : OCR nécessaire")
         return d

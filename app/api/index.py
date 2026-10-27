@@ -1,54 +1,77 @@
 """Impia app API: two endpoints, nothing stored.
 
-POST /api/extract   one file (PDF or CSV) -> one Document (JSON). The bytes live in memory for the request only.
+POST /api/extract   one file (PDF or CSV) as the raw request body, its name percent-encoded in X-Impia-Filename
+                    -> one Document (JSON). The bytes are read into memory by this module, capped at MAX_BYTES,
+                    and dropped with the request.
 POST /api/compute   documents + the user's answers -> Result (JSON) + the récapitulatif (HTML).
 GET  /api/health
 
-Run locally from impia/:  uvicorn app.api.index:app --reload   (Ollama: set IMPIA_LLM_URL / IMPIA_MISTRAL_MODEL)
+Run locally from impia/:  uvicorn app.api.index:app   (Ollama: set IMPIA_LLM_URL / IMPIA_MISTRAL_MODEL)
 Deployed on Vercel (Python runtime, region fra1) with MISTRAL_API_KEY as a secret.
+
+Why the body is read by hand: a multipart upload goes through Starlette's UploadFile, which spools anything above
+1 MB to a temporary file on disk. Reading request.stream() keeps "no file is ever written" true and checkable here.
 """
 from __future__ import annotations
-import io, os, sys
+import io, os, sys, time
+from collections import defaultdict, deque
 from pathlib import Path
 from typing import Optional
+from urllib.parse import unquote
 
-from fastapi import FastAPI, File, Request, UploadFile
+from fastapi import FastAPI, Request
+from fastapi.concurrency import run_in_threadpool
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, ValidationError
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-from pipeline import rules, report                      # noqa: E402
-from pipeline.schema import document_from_dict          # noqa: E402
-from pipeline import extract_csv                        # noqa: E402
+from pipeline import rules, report, extract_csv, extract_mistral        # noqa: E402
+from pipeline.extract_mistral import ModelUnavailable, MIN_TEXT_CHARS   # noqa: E402
+from pipeline.schema import document_from_dict                          # noqa: E402
 
-MAX_BYTES = 10 * 1024 * 1024
+MAX_BYTES = 4 * 1024 * 1024          # Vercel refuses request bodies above 4.5 MB; the page promises the same limit
 MAX_DOCS = 20
+MAX_COMPUTE_BYTES = 2 * 1024 * 1024
 EXTRACTOR = os.environ.get("IMPIA_EXTRACTOR", "mistral")   # "baseline" is for tests only
+ON_VERCEL = bool(os.environ.get("VERCEL"))
+TRUST_PROXY = ON_VERCEL or os.environ.get("IMPIA_TRUST_PROXY") == "1"      # when X-Forwarded-For can be believed
+REQUEST_BUDGET_S = float(os.environ.get("IMPIA_REQUEST_BUDGET_S", "50" if ON_VERCEL else "900"))  # model calls stop before Vercel's 60 s
 ACTIVITY_TEXT = {   # what the form sends -> what rules._activity_category understands
     "ventes": "Vente de marchandises (BIC ventes)",
     "prestations": "Prestations de services (BIC prestations)",
     "bnc": "Activité libérale (BNC)",
     "mixte": "Ventes + prestations de services (activité mixte)",
 }
+SECURITY_HEADERS = {"X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
+                    "Permissions-Policy": "camera=(), microphone=(), geolocation=()"}
 
 app = FastAPI(title="Impia", docs_url=None, redoc_url=None)
 
-# --- abuse protection: per-client request rate (in memory, per instance) and a cap on the compute body ---
-import time
-from collections import defaultdict, deque
 
+def _err(status: int, message: str, reason: str) -> JSONResponse:
+    """Every refusal is one French line plus a stable machine-readable reason."""
+    return JSONResponse({"error": message, "reason": reason}, status_code=status)
+
+
+def _note(ex: Exception) -> None:
+    """The only thing that ever reaches the logs about a failure: the exception's type, never its message."""
+    print(f"[impia] {type(ex).__name__}", file=sys.stderr)
+
+
+# --- abuse protection: per-client request rate (in memory, per instance) ---
 RATE_LIMIT = 60            # requests per RATE_WINDOW per client, all /api/* routes
 RATE_WINDOW = 60.0         # seconds
-MAX_COMPUTE_BYTES = 2 * 1024 * 1024
+MAX_CLIENTS = 5000         # above this, idle clients are forgotten so the map cannot grow without bound
 LIMITER: dict[str, deque] = defaultdict(deque)
 
 
 def _client_ip(request: Request) -> str:
-    fwd = request.headers.get("x-forwarded-for")     # Vercel puts the real client first
-    return (fwd.split(",")[0].strip() if fwd else (request.client.host if request.client else "?"))
+    fwd = request.headers.get("x-forwarded-for") if TRUST_PROXY else None   # Vercel puts the real client first
+    return fwd.split(",")[0].strip() if fwd else (request.client.host if request.client else "?")
 
 
 def _rate_limited(ip: str) -> bool:
@@ -59,44 +82,69 @@ def _rate_limited(ip: str) -> bool:
     if len(q) >= RATE_LIMIT:
         return True
     q.append(now)
+    if len(LIMITER) > MAX_CLIENTS:
+        for k in [k for k, v in LIMITER.items() if not v or now - v[-1] > RATE_WINDOW]:
+            del LIMITER[k]
     return False
 
 
 @app.middleware("http")
 async def guard(request: Request, call_next):
-    if request.url.path.startswith("/api/"):
-        if _rate_limited(_client_ip(request)):
-            response = JSONResponse({"error": "Trop de requêtes, réessayez dans une minute.", "reason": "rate"}, status_code=429)
-        elif request.url.path == "/api/compute" and int(request.headers.get("content-length") or 0) > MAX_COMPUTE_BYTES:
-            response = JSONResponse({"error": "Dossier trop volumineux pour une seule analyse.", "reason": "size"}, status_code=413)
-        else:
-            response = await call_next(request)
+    path = request.url.path
+    if path.startswith("/api/") and _rate_limited(_client_ip(request)):
+        response = JSONResponse({"error": "Trop de requêtes, réessayez dans une minute.", "reason": "rate"}, status_code=429)
     else:
         response = await call_next(request)
-    response.headers["Cache-Control"] = "no-store"
+    response.headers.update(SECURITY_HEADERS)
+    response.headers["Cache-Control"] = "public, max-age=31536000, immutable" if path.startswith("/fonts/") else "no-store"
+    if path in ("/", "/index.html"):
+        response.headers["X-Frame-Options"] = "DENY"
     return response
 
 
-MIN_TEXT_CHARS = 40   # below this, the PDF has no usable text layer (scan, photo)
+@app.exception_handler(RequestValidationError)
+async def _invalid(request: Request, exc: RequestValidationError):
+    return _err(422, "Requête invalide.", "invalid")
 
 
-def _extract_pdf(data: bytes, name: str):
-    """Text layer first (the same for every extractor); None when there is none to read."""
+async def _body(request: Request, limit: int) -> bytes | None:
+    """The request body, in memory only; None as soon as it exceeds `limit` (reading stops there)."""
+    buf = bytearray()
+    async for chunk in request.stream():
+        buf += chunk
+        if len(buf) > limit:
+            return None
+    return bytes(buf)
+
+
+class Refused(Exception):
+    """A document we answer with a French one-liner instead of processing."""
+    def __init__(self, status: int, message: str, reason: str):
+        super().__init__(reason)
+        self.status, self.message, self.reason = status, message, reason
+
+
+def _read_document(data: bytes, name: str):
+    """Worker thread: CSV reader, or PDF text layer (OCR for scans) then the extractor. Raises Refused / ModelUnavailable."""
+    extract_mistral.set_deadline(REQUEST_BUDGET_S)
+    if name.lower().endswith(".csv"):
+        return extract_csv.extract_from_text(data.decode("utf-8-sig", errors="replace"), name)
     from pypdf import PdfReader
-    text = "\n".join((p.extract_text() or "") for p in PdfReader(io.BytesIO(data)).pages)
+    try:
+        text = "\n".join((p.extract_text() or "") for p in PdfReader(io.BytesIO(data)).pages)
+    except Exception as ex:
+        raise Refused(422, "Document illisible (fichier corrompu ou protégé).", "unreadable") from ex
     ocr_used = False
     if len(text.strip()) < MIN_TEXT_CHARS:
         # scan or photo: OCR through Mistral when a key exists, otherwise tell the user
-        from pipeline import extract_mistral
         text = extract_mistral.ocr_pdf(data) if os.environ.get("MISTRAL_API_KEY") else ""
         if len(text.strip()) < MIN_TEXT_CHARS:
-            return None
+            raise Refused(422, "Ce PDF ne contient pas de texte (scan ou photo). Exportez-le depuis votre logiciel ou votre banque, ou saisissez-le plus tard.", "scan")
         ocr_used = True
     if EXTRACTOR == "baseline":
         from pipeline import extract_baseline
         doc = extract_baseline.extract_from_text(text, name)
     else:
-        from pipeline import extract_mistral
         doc = extract_mistral.extract_from_text(extract_mistral.normalise_amounts(text), name)
     if ocr_used:
         doc.notes.append("Document lu par OCR (scan ou photo) : vérifiez chaque montant avec l'original.")
@@ -106,27 +154,29 @@ def _extract_pdf(data: bytes, name: str):
 @app.get("/api/health")
 def health():
     model = "baseline" if EXTRACTOR == "baseline" else os.environ.get("IMPIA_MISTRAL_MODEL", "mistral-small-latest")
-    return {"status": "ok", "extractor": EXTRACTOR, "model": model, "stores_documents": False}
+    return {"status": "ok", "extractor": EXTRACTOR, "model": model, "stores_documents": False,
+            "limits": {"files": MAX_DOCS, "bytes": MAX_BYTES}}
 
 
 @app.post("/api/extract")
-async def extract(file: UploadFile = File(...)):
-    name = (file.filename or "document").split("/")[-1].split("\\")[-1]
+async def extract(request: Request):
+    name = unquote(request.headers.get("x-impia-filename", "")).replace("\\", "/").rsplit("/", 1)[-1] or "document"
     ext = name.lower().rsplit(".", 1)[-1] if "." in name else ""
     if ext not in ("pdf", "csv"):
-        return JSONResponse({"error": "Formats acceptés : PDF ou CSV.", "reason": "type"}, status_code=415)
-    data = await file.read(MAX_BYTES + 1)
-    if len(data) > MAX_BYTES:
-        return JSONResponse({"error": "Fichier trop volumineux (10 Mo maximum).", "reason": "size"}, status_code=413)
+        return _err(415, "Formats acceptés : PDF ou CSV.", "type")
+    data = await _body(request, MAX_BYTES)
+    if data is None:
+        return _err(413, f"Fichier trop volumineux ({MAX_BYTES // (1024 * 1024)} Mo maximum).", "size")
     try:
-        if ext == "csv":
-            doc = extract_csv.extract_from_text(data.decode("utf-8-sig", errors="replace"), name)
-        else:
-            doc = _extract_pdf(data, name)
-            if doc is None:
-                return JSONResponse({"error": "Ce PDF ne contient pas de texte (scan ou photo). Exportez-le depuis votre logiciel ou votre banque, ou saisissez-le plus tard.", "reason": "scan"}, status_code=422)
-    except Exception as ex:   # the file stays unreadable, the rest of the dossier continues
-        return JSONResponse({"error": "Document illisible : " + type(ex).__name__, "reason": "unreadable"}, status_code=422)
+        doc = await run_in_threadpool(_read_document, data, name)
+    except Refused as r:
+        return _err(r.status, r.message, r.reason)
+    except ModelUnavailable as ex:
+        _note(ex)
+        return _err(503, "Le modèle de lecture n'a pas répondu. Réessayez dans un instant.", "model")
+    except Exception as ex:      # the file stays unreadable, the rest of the dossier continues; no traceback in the logs
+        _note(ex)
+        return _err(422, "Document illisible (fichier corrompu ou protégé).", "unreadable")
     finally:
         del data
     return {"document": doc.to_dict(), "warnings": doc.notes}
@@ -136,19 +186,34 @@ class ComputeIn(BaseModel):
     documents: list[dict]
     activity: Optional[str] = None
     vl: Optional[bool] = None
-    year: int = 2026
+    year: int = Field(2026, ge=2000, le=2100)
 
 
 @app.post("/api/compute")
-def compute(body: ComputeIn):
+async def compute(request: Request):
+    raw = await _body(request, MAX_COMPUTE_BYTES)
+    if raw is None:
+        return _err(413, "Dossier trop volumineux pour une seule analyse.", "size")
+    try:
+        body = ComputeIn.model_validate_json(raw)
+    except ValidationError:
+        return _err(422, "Requête invalide.", "invalid")
     if not body.documents:
-        return JSONResponse({"error": "Aucun document lisible.", "reason": "empty"}, status_code=422)
+        return _err(422, "Aucun document lisible.", "empty")
     if len(body.documents) > MAX_DOCS:
-        return JSONResponse({"error": f"{MAX_DOCS} documents maximum par analyse.", "reason": "count"}, status_code=422)
-    docs = [document_from_dict(d, d.get("file", "")) for d in body.documents]
+        return _err(422, f"{MAX_DOCS} documents maximum par analyse.", "count")
+    try:
+        docs = [document_from_dict(d, str(d.get("file", ""))) for d in body.documents]
+    except Exception as ex:      # a malformed document is a 422, never a 500 whose traceback would quote it
+        _note(ex)
+        return _err(422, "Données de document invalides.", "invalid")
     activity = ACTIVITY_TEXT.get((body.activity or "").lower(), body.activity) or None
-    res = rules.compute(docs, body.year, activity=activity, vl=body.vl).to_dict()
-    return {"result": res, "html": report.render(res)}
+    try:
+        res = rules.compute(docs, body.year, activity=activity, vl=body.vl).to_dict()
+        return {"result": res, "html": report.render(res)}
+    except Exception as ex:
+        _note(ex)
+        return _err(500, "Erreur pendant le calcul. Réessayez ; si cela persiste, écrivez à contact@impia.fr.", "server")
 
 
 PUBLIC = ROOT / "app" / "public"
