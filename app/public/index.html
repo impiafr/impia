@@ -187,15 +187,19 @@
     go.disabled=!state.files.length; count.textContent=state.files.length?state.files.length+' fichier'+(state.files.length>1?'s':''):'';
   }
   function add(files){
-    say('');
+    var refused=[],capped=0;
     Array.prototype.forEach.call(files,function(file){
       var ext=(file.name.split('.').pop()||'').toLowerCase();
-      if(ext!=='pdf'&&ext!=='csv'){say('« '+file.name+' » : formats acceptés PDF ou CSV.','err');return;}
-      if(file.size>MAXB){say('« '+file.name+' » dépasse 10 Mo.','err');return;}
-      if(state.files.length>=MAX){say('20 fichiers maximum par analyse.','err');return;}
+      if(ext!=='pdf'&&ext!=='csv'){refused.push('« '+file.name+' » : PDF ou CSV seulement');return;}
+      if(file.size>MAXB){refused.push('« '+file.name+' » : plus de 10 Mo');return;}
       if(state.files.some(function(f){return f.file.name===file.name&&f.file.size===file.size}))return;
+      if(state.files.length>=MAX){capped++;return;}
       state.files.push({file:file,status:''});
     });
+    var parts=refused.slice(0,3);
+    if(refused.length>3)parts.push('et '+(refused.length-3)+' autre'+(refused.length>4?'s':''));
+    if(capped)parts.push(capped+' fichier'+(capped>1?'s':'')+' non ajouté'+(capped>1?'s':'')+' : 20 maximum par analyse');
+    say(parts.length?'Non ajoutés : '+parts.join(' · ')+'.':'',parts.length?'err':'');
     render();
   }
   input.addEventListener('change',function(){add(input.files);input.value='';});
