@@ -6,6 +6,7 @@
 !README.md
 !vercel.json
 !requirements.txt
+!requirements-dev.txt
 !CONTRIBUTING.md
 !pipeline/
 !pipeline/**
