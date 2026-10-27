@@ -12,7 +12,7 @@ from __future__ import annotations
 import re
 from collections import defaultdict
 from dataclasses import dataclass, field
-from .schema import Document, Invoice, BankLine
+from .schema import Document, Invoice, BankLine, UrssafRecap
 
 BOXES = {"BIC_VENTES": ("5KO", "5TA"), "BIC_SERVICES": ("5KP", "5TB"), "BNC": ("5HQ", "5TE")}
 TOL = 0.5  # euros
@@ -116,6 +116,60 @@ def _activity_category(activity: str) -> str:
     if "prestation" in a or "service" in a:
         return "BIC_SERVICES"
     return "UNKNOWN"
+
+
+def _subset_with_sum(receipts: list, target: float) -> list | None:
+    """A subset of receipts whose amounts add up to `target` (±1 €), or None. Whole euros keep the search small."""
+    reach = {0: []}
+    cap = int(round(target)) + 1
+    for r in receipts:
+        a = int(round(r.amount_ht))
+        for total, subset in list(reach.items()):
+            t = total + a
+            if t <= cap and t not in reach:
+                reach[t] = subset + [r]
+    for subset in reach.values():
+        if subset and abs(sum(x.amount_ht for x in subset) - target) <= 1:
+            return subset
+    return None
+
+
+def _apply_urssaf_split(res: Result, recap: UrssafRecap) -> None:
+    """Mixed activity only. The per-line categories are the extractor's guess; the quarterly URSSAF declarations
+    are the user's own split of the same turnover. When the year's receipts add up to what was declared but the
+    split between categories differs, receipts are re-labelled to the declared split if a consistent re-labelling
+    exists, and the flag says which ones moved. Otherwise the boxes are left alone and the user is told to check."""
+    declared, cashed = defaultdict(float), defaultdict(float)
+    for q in recap.quarters:
+        declared[q.category] += q.amount
+    for r in res.receipts:
+        cashed[r.category] += r.amount_ht
+    cats = sorted(c for c in declared if c in BOXES)
+    if len(cats) < 2 or abs(sum(cashed.values()) - sum(declared.values())) >= 1:
+        return
+    if all(abs(cashed[c] - declared[c]) < 1 for c in set(cashed) | set(declared)):
+        return
+    split = lambda d: " / ".join(f"{d[c]:.2f} € {CAT_LABEL[c]}" for c in cats)
+    seen = f"Activité mixte : vos factures donnent {split(cashed)}, vos déclarations URSSAF {split(declared)} pour le même total. "
+    by_amount = sorted(cats, key=lambda c: declared[c])
+    assignment = {}
+    remaining = [r for r in res.receipts if r.amount_ht > 0] if all(r.amount_ht > 0 for r in res.receipts) else []
+    for c in by_amount[:-1]:
+        subset = _subset_with_sum(remaining, declared[c]) if remaining else None
+        if subset is None:          # credit notes in the mix, or no subset fits: nothing is guessed
+            res.flags.append(seen + "Vérifiez la catégorie de chaque facture avant de déclarer.")
+            return
+        for r in subset:
+            assignment[id(r)] = c
+        remaining = [r for r in remaining if id(r) not in assignment]
+    moved = []
+    for r in res.receipts:
+        new = assignment.get(id(r), by_amount[-1])
+        if new != r.category:
+            r.category = new
+            moved.append(r.source.split(" · ")[0])
+    res.flags.append(seen + f"Les cases suivent la répartition URSSAF ({', '.join(moved[:4])}{'…' if len(moved) > 4 else ''} "
+                     f"reclassé{'s' if len(moved) > 1 else ''}) : vérifiez la nature de chaque facture.")
 
 
 def compute(docs: list[Document], year: int, activity: str | None = None, vl: bool | None = None) -> Result:
@@ -222,7 +276,9 @@ def compute(docs: list[Document], year: int, activity: str | None = None, vl: bo
     if not invoices and have_bank:
         res.flags.append("Pas de factures : chiffre d'affaires reconstitué depuis le relevé. Vérifiez chaque ligne retenue.")
 
-    # 3. totals -> boxes
+    # 3. totals -> boxes. Mixed activity: the URSSAF split is the user's own; it can re-label the receipts first.
+    if default_cat not in BOXES and recap and recap.year == year:
+        _apply_urssaf_split(res, recap)
     totals = defaultdict(float)
     for r in res.receipts:
         totals[r.category] += r.amount_ht
