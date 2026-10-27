@@ -12,6 +12,8 @@
 !pipeline/**
 !app/
 !app/**
+!public/
+!public/**
 app/**/__pycache__/
 pipeline/.cache/
 pipeline/__pycache__/
@@ -22,5 +24,5 @@ testset/run_*.log
 testset/csv/
 __pycache__/
 .env
-app/public/_test/
+public/_test/
 testset/*.log

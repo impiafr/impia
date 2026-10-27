@@ -193,7 +193,7 @@ class Page(Base):
         self.assertEqual(r.headers.get("x-frame-options"), "DENY")
 
     def test_fonts_are_the_only_cacheable_thing(self):
-        font = next((ROOT / "app" / "public" / "fonts").glob("*.woff2"), None)
+        font = next((ROOT / "public" / "fonts").glob("*.woff2"), None)
         if font is None:
             self.skipTest("no font shipped")
         r = client.get(f"/fonts/{font.name}")

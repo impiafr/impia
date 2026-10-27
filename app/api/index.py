@@ -216,6 +216,8 @@ async def compute(request: Request):
         return _err(500, "Erreur pendant le calcul. Réessayez ; si cela persiste, écrivez à contact@impia.fr.", "server")
 
 
-PUBLIC = ROOT / "app" / "public"
+# Static page and fonts live in public/ at the repo root: Vercel serves that folder from its CDN before any rewrite
+# reaches the function; this mount is the same thing for local runs and self-hosting.
+PUBLIC = ROOT / "public"
 if PUBLIC.is_dir():
     app.mount("/", StaticFiles(directory=str(PUBLIC), html=True), name="public")

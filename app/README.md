@@ -25,7 +25,7 @@ python -m app.smoke http://localhost:8765    # the 17 synthetic cases through a 
 
 ## Deploy (Vercel)
 
-Project from this repo, **root directory = the repo root** (the function imports `pipeline/`), Python runtime, region `fra1` (Frankfurt; `vercel.json` at the root), environment variable `MISTRAL_API_KEY`. The function serves the page as well (`/` → `app/api/index`). Domain: `app.impia.fr`. `maxDuration` is 60 s per call; the page calls the API once per document, and model calls stop at `IMPIA_REQUEST_BUDGET_S` (50 s on Vercel) so a slow model gives a clean 503 instead of a platform timeout.
+Project from this repo, **root directory = the repo root** (the function imports `pipeline/`), Python runtime, region `fra1` (Frankfurt; `vercel.json` at the root), environment variable `MISTRAL_API_KEY`. The page and fonts live in `public/` at the repo root, which Vercel serves from its CDN before the catch-all rewrite reaches the function (locally the function serves the same folder). Domain: `app.impia.fr`. `maxDuration` is 60 s per call; the page calls the API once per document, and model calls stop at `IMPIA_REQUEST_BUDGET_S` (50 s on Vercel) so a slow model gives a clean 503 instead of a platform timeout.
 
 ## What the API promises
 
