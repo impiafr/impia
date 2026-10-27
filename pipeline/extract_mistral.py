@@ -133,7 +133,15 @@ def extract(path: str) -> Document:
     cached = _cache_get(path)
     if cached is not None:
         return document_from_dict(cached, path)
-    doc = extract_from_text(pdf_text(path), os.path.basename(path))
+    text = pdf_text(path)
+    ocr_used = False
+    if len(text.strip()) < MIN_TEXT_CHARS and os.environ.get("MISTRAL_API_KEY"):   # same path as the app: OCR for scans
+        with open(path, "rb") as f:
+            text = ocr_pdf(f.read())
+        ocr_used = len(text.strip()) >= MIN_TEXT_CHARS
+    doc = extract_from_text(text, os.path.basename(path))
+    if ocr_used:
+        doc.notes.append("Document lu par OCR (scan ou photo) : vérifiez chaque montant avec l'original.")
     doc.file = path
     if doc.doc_type != "other" or doc.confidence > 0:
         _cache_put(path, doc)
