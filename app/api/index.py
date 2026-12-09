@@ -128,7 +128,7 @@ def _read_document(data: bytes, name: str):
     """Worker thread: CSV reader, or PDF text layer (OCR for scans) then the extractor. Raises Refused / ModelUnavailable."""
     extract_mistral.set_deadline(REQUEST_BUDGET_S)
     if name.lower().endswith(".csv"):
-        return extract_csv.extract_from_text(data.decode("utf-8-sig", errors="replace"), name)
+        return extract_csv.extract_from_bytes(data, name)
     from pypdf import PdfReader
     try:
         text = "\n".join((p.extract_text() or "") for p in PdfReader(io.BytesIO(data)).pages)

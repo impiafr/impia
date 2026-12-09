@@ -47,7 +47,7 @@ Expect it to be slower (a few seconds per document) and less accurate than `mist
 ## Also in the box (2026-10-12)
 
 - `--activity "..."` and `--vl oui|non`: what the user tells us at the start of the call. They override what the documents suggest. Beta rule: always ask, never guess.
-- `extract_csv.py`: bank CSV exports (Qonto-style `Date;Libellé;Montant`, Shine-style `date,label,debit,credit`, decimal comma, thousands spaces). Any `.csv` in a case folder is picked up automatically.
+- `extract_csv.py`: bank CSV exports, recognised by column names (2026-12-09 rewrite, 15 tests in `test_extract_csv.py`): one amount column or débit/crédit columns or amount + "Sens"/"side"; French and English number formats; Windows-1252 or UTF-8; `;` `,` or tab; preamble lines before the header, repeated headers and total lines skipped; headerless files (LCL style) inferred from the values; pending/declined/reverted rows dropped when a status column exists; reference/detail columns appended to the label (where clients write the invoice number); fee, balance, VAT, foreign-currency and original-amount columns never taken for the amount. Layouts checked against public help pages for Qonto, Revolut Business, N26, Boursorama, and Crédit-Agricole / Société-Générale / LCL shapes. Any `.csv` in a case folder is picked up automatically.
 - `report.py`: the récapitulatif the user receives, as HTML (print to PDF from the browser):
   `python -m pipeline.report testset/predictions_baseline.json 08_urssaf_ecart out/recap_08.html`
 - `extract_mistral.py` normalises French amounts (`2 250,00 €` → `2250.00 EUR`) before the model sees them; small models misread thousands separators.
@@ -66,5 +66,5 @@ Expect it to be slower (a few seconds per document) and less accurate than `mist
 ## Not done yet
 
 - Scanned PDFs / photos: the CLI flags them; the app sends them through Mistral OCR (`extract_mistral.ocr_pdf`, cloud key needed) and marks the document "lu par OCR". Not yet exercised against the live OCR endpoint.
-- Real bank exports (CSV from Qonto/Shine/banks) are easier than PDFs: add a CSV reader before the beta.
+- Real bank exports: the CSV reader covers the public layouts; the first real files from testers will tell what is still missing (no real export has been run through it yet). `.xlsx` exports are not read.
 - Several declarants (5LO/5MO columns): out of scope for the beta.

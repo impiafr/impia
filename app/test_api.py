@@ -67,6 +67,15 @@ class Extract(Base):
         self.assertEqual(doc["doc_type"], "bank_statement")
         self.assertEqual(len(doc["bank"]["lines"]), 5)
 
+    def test_csv_from_a_french_bank_cp1252_with_preamble_lines(self):
+        text = ("Téléchargement du 09/12/2026;;;\nCompte Courant Pro n° 12345678901;;;\n;;;\n"
+                "Date;Libellé;Débit euros;Crédit euros\n02/07/2026;VIR SEPA ACME SARL /F-2026-18;;1 200,00\n03/07/2026;PRLV SEPA URSSAF;310,50;\n")
+        r = upload(name="export.csv", mime="text/csv", data=text.encode("cp1252"))
+        self.assertEqual(r.status_code, 200, r.text)
+        lines = r.json()["document"]["bank"]["lines"]
+        self.assertEqual([(l["date"], l["amount"]) for l in lines], [("2026-07-02", 1200.0), ("2026-07-03", -310.5)])
+        self.assertEqual(lines[0]["label"], "VIR SEPA ACME SARL /F-2026-18")
+
     def test_file_name_with_accents_and_spaces_survives_the_header(self):
         r = upload(CASES / "08_urssaf_ecart" / "facture_K-3.pdf", name="facture n°3 été.pdf")
         self.assertEqual(r.status_code, 200, r.text)
