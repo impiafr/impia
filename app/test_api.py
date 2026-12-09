@@ -201,6 +201,18 @@ class Page(Base):
         self.assertNotIn("allow-scripts", r.text)
         self.assertEqual(r.headers.get("x-frame-options"), "DENY")
 
+    def test_the_example_dossier_is_served_and_computes_without_a_model(self):
+        r = client.get("/demo/dossier.json")
+        self.assertEqual(r.status_code, 200)
+        dossier = r.json()
+        self.assertEqual(len(dossier["documents"]), 6)
+        self.assertTrue(all("/" not in d["file"] and "\\" not in d["file"] for d in dossier["documents"]))   # names, not paths
+        c = client.post("/api/compute", json={"documents": dossier["documents"], "activity": dossier["activity"],
+                                              "vl": dossier["vl"], "year": dossier["year"]})
+        self.assertEqual(c.status_code, 200, c.text)
+        self.assertEqual(c.json()["result"]["boxes"], {"5HQ": 7500.0})
+        self.assertIn('id="demo"', client.get("/").text)
+
     def test_fonts_are_the_only_cacheable_thing(self):
         font = next((ROOT / "public" / "fonts").glob("*.woff2"), None)
         if font is None:

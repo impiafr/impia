@@ -1,0 +1,202 @@
+{
+ "title": "Exemple : consultante en activité libérale (micro-BNC), revenus 2026",
+ "note": "Dossier fictif généré pour la démonstration. Les factures, le relevé et le récapitulatif URSSAF sont inventés ; l'écart URSSAF du 3e trimestre est volontaire.",
+ "activity": "bnc",
+ "vl": false,
+ "year": 2026,
+ "documents": [
+  {
+   "file": "facture_K-1.pdf",
+   "doc_type": "invoice",
+   "issuer": {
+    "name": "Clara EXEMPLAIRE",
+    "activity": "Consultante (BNC)",
+    "siret": "000 000 000 00000"
+   },
+   "invoice": {
+    "number": "K-1",
+    "date": "2026-01-20",
+    "client": "PME Atlas",
+    "lines": [
+     {
+      "label": "Audit",
+      "amount_ht": 2000.0,
+      "category": "BNC"
+     }
+    ],
+    "total_ht": 2000.0,
+    "vat_rate": 0.0,
+    "total_ttc": null,
+    "is_credit_note": false
+   },
+   "bank": null,
+   "urssaf": null,
+   "confidence": 1.0,
+   "notes": []
+  },
+  {
+   "file": "facture_K-2.pdf",
+   "doc_type": "invoice",
+   "issuer": {
+    "name": "Clara EXEMPLAIRE",
+    "activity": "Consultante (BNC)",
+    "siret": "000 000 000 00000"
+   },
+   "invoice": {
+    "number": "K-2",
+    "date": "2026-04-22",
+    "client": "PME Atlas",
+    "lines": [
+     {
+      "label": "Atelier",
+      "amount_ht": 1500.0,
+      "category": "BNC"
+     }
+    ],
+    "total_ht": 1500.0,
+    "vat_rate": 0.0,
+    "total_ttc": null,
+    "is_credit_note": false
+   },
+   "bank": null,
+   "urssaf": null,
+   "confidence": 1.0,
+   "notes": []
+  },
+  {
+   "file": "facture_K-3.pdf",
+   "doc_type": "invoice",
+   "issuer": {
+    "name": "Clara EXEMPLAIRE",
+    "activity": "Consultante (BNC)",
+    "siret": "000 000 000 00000"
+   },
+   "invoice": {
+    "number": "K-3",
+    "date": "2026-08-10",
+    "client": "Startup Kiwi",
+    "lines": [
+     {
+      "label": "Mission",
+      "amount_ht": 3000.0,
+      "category": "BNC"
+     }
+    ],
+    "total_ht": 3000.0,
+    "vat_rate": 0.0,
+    "total_ttc": null,
+    "is_credit_note": false
+   },
+   "bank": null,
+   "urssaf": null,
+   "confidence": 1.0,
+   "notes": []
+  },
+  {
+   "file": "facture_K-4.pdf",
+   "doc_type": "invoice",
+   "issuer": {
+    "name": "Clara EXEMPLAIRE",
+    "activity": "Consultante (BNC)",
+    "siret": "000 000 000 00000"
+   },
+   "invoice": {
+    "number": "K-4",
+    "date": "2026-11-03",
+    "client": "Startup Kiwi",
+    "lines": [
+     {
+      "label": "Suivi",
+      "amount_ht": 1000.0,
+      "category": "BNC"
+     }
+    ],
+    "total_ht": 1000.0,
+    "vat_rate": 0.0,
+    "total_ttc": null,
+    "is_credit_note": false
+   },
+   "bank": null,
+   "urssaf": null,
+   "confidence": 1.0,
+   "notes": []
+  },
+  {
+   "file": "releve_2026.pdf",
+   "doc_type": "bank_statement",
+   "issuer": {
+    "name": "Clara EXEMPLAIRE",
+    "activity": "Consultante (BNC)",
+    "siret": "000 000 000 00000"
+   },
+   "invoice": null,
+   "bank": {
+    "year": 2026,
+    "lines": [
+     {
+      "date": "2026-02-05",
+      "label": "VIR PME Atlas K-1",
+      "amount": 2000.0
+     },
+     {
+      "date": "2026-05-02",
+      "label": "VIR PME Atlas K-2",
+      "amount": 1500.0
+     },
+     {
+      "date": "2026-08-30",
+      "label": "VIR Startup Kiwi K-3",
+      "amount": 3000.0
+     },
+     {
+      "date": "2026-11-20",
+      "label": "VIR Startup Kiwi K-4",
+      "amount": 1000.0
+     }
+    ]
+   },
+   "urssaf": null,
+   "confidence": 1.0,
+   "notes": []
+  },
+  {
+   "file": "urssaf_recap.pdf",
+   "doc_type": "urssaf_recap",
+   "issuer": {
+    "name": "Clara EXEMPLAIRE",
+    "activity": "Consultante (BNC)",
+    "siret": "000 000 000 00000"
+   },
+   "invoice": null,
+   "bank": null,
+   "urssaf": {
+    "year": 2026,
+    "versement_liberatoire": false,
+    "quarters": [
+     {
+      "quarter": "T1",
+      "category": "BNC",
+      "amount": 2000.0
+     },
+     {
+      "quarter": "T2",
+      "category": "BNC",
+      "amount": 1500.0
+     },
+     {
+      "quarter": "T3",
+      "category": "BNC",
+      "amount": 2000.0
+     },
+     {
+      "quarter": "T4",
+      "category": "BNC",
+      "amount": 1000.0
+     }
+    ]
+   },
+   "confidence": 1.0,
+   "notes": []
+  }
+ ]
+}

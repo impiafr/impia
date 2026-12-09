@@ -27,6 +27,14 @@ python -m app.smoke http://localhost:8765    # the 17 synthetic cases through a 
 
 Project from this repo, **root directory = the repo root** (the function imports `pipeline/`), Python runtime, region `fra1` (Frankfurt; `vercel.json` at the root), environment variable `MISTRAL_API_KEY`. The page and fonts live in `public/` at the repo root, which Vercel serves from its CDN before the catch-all rewrite reaches the function (locally the function serves the same folder). Domain: `app.impia.fr`. `maxDuration` is 60 s per call; the page calls the API once per document, and model calls stop at `IMPIA_REQUEST_BUDGET_S` (50 s on Vercel) so a slow model gives a clean 503 instead of a platform timeout.
 
+## Example dossier
+
+`public/demo/dossier.json` is a synthetic 6-document dossier (case 08 of the test set, read by the deterministic extractor). The page's "Voir un exemple" link posts it to `/api/compute`, so a visitor sees a récapitulatif in a second without uploading anything, and it is the first check after a deployment (no model involved). Rebuild it with `python -m app.demo`.
+
+## Bank CSV exports
+
+`pipeline/extract_csv.py` reads the exports of French banks and neobanks by column names (Qonto, Revolut Business, N26, Boursorama, Crédit-Agricole / Société-Générale / LCL shapes): Windows-1252 or UTF-8, preamble lines, headerless files, status columns, reference columns appended to the label. No model call. 15 tests in `pipeline/test_extract_csv.py`; no real export has been run through it yet.
+
 ## What the API promises
 
 - `POST /api/extract`: the file (PDF or CSV) is the raw request body, its name percent-encoded in the `X-Impia-Filename` header. ≤ 4 MB (Vercel refuses larger bodies anyway; the page says the same). The body is read into memory by `index.py` itself, never through a temporary file, and dropped with the request. Answers: 415 other types (`type`), 413 above the limit (`size`), 422 corrupt file (`unreadable`), 422 PDF without a text layer when no OCR key is set (`scan`), 503 when the model endpoint cannot be used (`model`). A PDF without a text layer goes through Mistral OCR when `MISTRAL_API_KEY` is set (the document comes back with an "OCR" warning; the OCR call is mocked in the tests).

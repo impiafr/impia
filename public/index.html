@@ -54,6 +54,9 @@
     .drop .or u{text-decoration:none;color:var(--violet-ink);font-weight:500}
     .drop .hint{margin-top:10px;max-width:46ch}
     .drop input{display:none}
+    .demo-line{margin:12px 2px 0;font-size:14px}
+    button.link{background:none;border:0;padding:0;margin:0;color:var(--violet-ink);font:inherit;font-weight:500;cursor:pointer;text-decoration:underline;text-underline-offset:3px;text-decoration-color:var(--line-2)}
+    button.link:focus-visible{outline:2px solid var(--violet);outline-offset:3px;border-radius:4px}
     .files{list-style:none;display:grid;gap:6px;margin-top:12px}
     .files li{display:grid;grid-template-columns:1fr auto auto;gap:10px;align-items:center;padding:9px 12px;border:1px solid var(--line);border-radius:10px;font-size:14px}
     .files li span.n{overflow-wrap:anywhere}
@@ -112,6 +115,7 @@
       <span class="hint">Factures, avoirs, relevés ou export bancaire, récapitulatif URSSAF.<br/>PDF ou CSV · 20 fichiers · 4 Mo chacun</span>
     </label>
     <ul class="files" id="files"></ul>
+    <p class="hint demo-line">Pas de documents sous la main ? <button type="button" class="link" id="demo">Voir un exemple</button> (dossier fictif : activité libérale, 2026).</p>
   </section>
 
   <section class="card">
@@ -254,6 +258,21 @@
     else say(failed?failed+' document'+(failed>1?'s':'')+' non lu'+(failed>1?'s':'')+' : le récapitulatif est calculé sans.':'','info');
     recap.scrollIntoView({behavior:'smooth',block:'start'});
     go.disabled=false;
+  });
+  $('demo').addEventListener('click',async function(){   // a synthetic dossier, computed without any model call
+    var my=++run;if(ctl)ctl.abort();
+    go.disabled=true;say('Calcul de l’exemple…','info');recap.style.display='none';
+    var d=await call('/demo/dossier.json',{method:'GET'},15000);
+    if(my!==run)return;
+    if(!d.ok||!d.json||!d.json.documents){say('Exemple indisponible : '+(d.error||'fichier manquant')+'.','err');go.disabled=!state.files.length;return;}
+    state.act=d.json.activity||'prestations';state.vl=d.json.vl===true?'oui':d.json.vl===false?'non':'?';pick('act',state.act);pick('vl',state.vl);
+    var res=await call('/api/compute',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({documents:d.json.documents,activity:state.act,vl:d.json.vl,year:d.json.year||2026})},60000);
+    if(my!==run)return;
+    if(!res.ok){say('Calcul impossible : '+res.error+'.','err');go.disabled=!state.files.length;return;}
+    frame.srcdoc=res.json.html;recap.style.display='block';
+    say('Exemple : dossier fictif de '+d.json.documents.length+' documents. Déposez vos propres fichiers et cliquez sur « Analyser » pour le remplacer.','info');
+    recap.scrollIntoView({behavior:'smooth',block:'start'});go.disabled=!state.files.length;
   });
   function pick(id,v){$(id).querySelectorAll('button').forEach(function(b){b.setAttribute('aria-pressed',b.dataset.v===v)});}
   $('print').addEventListener('click',function(){frame.contentWindow.focus();frame.contentWindow.print();});
