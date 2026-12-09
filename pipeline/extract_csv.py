@@ -154,6 +154,8 @@ def extract(path: str) -> Document:
 
 def extract_from_bytes(data: bytes, name: str) -> Document:
     """The app and the CLI both start here: encoding is decided from the bytes, not guessed from the name."""
+    if data[:2] in (b"\xff\xfe", b"\xfe\xff"):                 # "Unicode text" exports from Excel
+        return extract_from_text(data.decode("utf-16", errors="replace"), name)
     try:
         return extract_from_text(data.decode("utf-8-sig"), name)
     except UnicodeDecodeError:

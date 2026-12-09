@@ -117,6 +117,10 @@ class Layouts(unittest.TestCase):
         doc = read("﻿Date\tLibellé\tMontant\n01/11/2026\tVIR ACME\t1 200,00\n")
         self.assertEqual(pairs(doc), [("2026-11-01", 1200.0)])
 
+    def test_utf16_export_is_decoded(self):
+        doc = read("Date\tLibellé\tMontant\n01/11/2026\tVIR ACME\t1 200,00\n", encoding="utf-16")
+        self.assertEqual(pairs(doc), [("2026-11-01", 1200.0)])
+
     def test_unrecognised_columns_leave_no_bank(self):
         doc = read("Nom;Prénom;Ville\nDupont;Jean;Antony\n")
         self.assertIsNone(doc.bank)

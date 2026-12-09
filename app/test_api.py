@@ -76,6 +76,12 @@ class Extract(Base):
         self.assertEqual([(l["date"], l["amount"]) for l in lines], [("2026-07-02", 1200.0), ("2026-07-03", -310.5)])
         self.assertEqual(lines[0]["label"], "VIR SEPA ACME SARL /F-2026-18")
 
+    def test_csv_without_recognisable_columns_is_refused_with_a_reason(self):
+        r = upload(name="contacts.csv", mime="text/csv", data="Nom;Prénom;Ville\nDupont;Jean;Antony\n".encode("utf-8"))
+        self.assertEqual(r.status_code, 422, r.text)
+        self.assertEqual(r.json()["reason"], "csv")
+        self.assertIn("colonne date", r.json()["error"])
+
     def test_file_name_with_accents_and_spaces_survives_the_header(self):
         r = upload(CASES / "08_urssaf_ecart" / "facture_K-3.pdf", name="facture n°3 été.pdf")
         self.assertEqual(r.status_code, 200, r.text)

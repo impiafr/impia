@@ -20,7 +20,7 @@ Open http://localhost:8765. `IMPIA_EXTRACTOR=baseline` uses the deterministic te
 
 ```bash
 python -m unittest app.test_api              # HTTP seam, no model needed (httpx + reportlab from requirements-dev.txt)
-python -m app.smoke http://localhost:8765    # the 17 synthetic cases through a running instance (needs a model)
+python -m app.smoke http://localhost:8765    # the 20 synthetic cases through a running instance (needs a model)
 ```
 
 ## Deploy (Vercel)

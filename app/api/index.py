@@ -128,7 +128,10 @@ def _read_document(data: bytes, name: str):
     """Worker thread: CSV reader, or PDF text layer (OCR for scans) then the extractor. Raises Refused / ModelUnavailable."""
     extract_mistral.set_deadline(REQUEST_BUDGET_S)
     if name.lower().endswith(".csv"):
-        return extract_csv.extract_from_bytes(data, name)
+        doc = extract_csv.extract_from_bytes(data, name)
+        if doc.bank is None:        # the file is a CSV, but not a bank export we can read: say so now, not in the récapitulatif
+            raise Refused(422, "Export CSV non reconnu : il faut une colonne date, une colonne libellé et une colonne montant (ou débit / crédit).", "csv")
+        return doc
     from pypdf import PdfReader
     try:
         text = "\n".join((p.extract_text() or "") for p in PdfReader(io.BytesIO(data)).pages)
