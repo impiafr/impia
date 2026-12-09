@@ -1,0 +1,6 @@
+Statut;Date de règlement (UTC);Date d'émission (UTC);Nom de la contrepartie;Type d'opération;Sens;Montant total (TTC);Devise;Montant TVA;Référence
+Réglé;04-03-2026 10:22:11;03-03-2026 18:00:00;ACME CONSEIL;Virement;Crédit;1 200,00;EUR;0,00;Facture F-2026-07
+Rejeté;05-06-2026 10:00:00;05-06-2026 09:00:00;CLIENT X;Virement;Crédit;500,00;EUR;0,00;F-2026-08
+Réglé;10-04-2026 09:00:00;10-04-2026 09:00:00;URSSAF;Prélèvement;Débit;310,50;EUR;0,00;
+Réglé;02-10-2026 15:40:00;02-10-2026 15:40:00;COOP OUEST;Virement;Crédit;2 300,00;EUR;0,00;F-2026-11 mission data
+Réglé;15-07-2026 08:00:00;15-07-2026 08:00:00;NADIA FICTIVE;Virement;Crédit;700,00;EUR;0,00;Apport perso

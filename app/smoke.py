@@ -17,7 +17,8 @@ print = functools.partial(print, flush=True)
 ROOT = Path(__file__).resolve().parents[1]
 SETS = [(ROOT / "testset" / "cases", ROOT / "testset" / "expected.csv"),
         (ROOT / "testset" / "cases_v2", ROOT / "testset" / "expected_v2.csv"),
-        (ROOT / "testset" / "cases_v3", ROOT / "testset" / "expected_v3.csv")]
+        (ROOT / "testset" / "cases_v3", ROOT / "testset" / "expected_v3.csv"),
+        (ROOT / "testset" / "cases_v4", ROOT / "testset" / "expected_v4.csv")]
 ANSWERS = {   # what a tester would click for each synthetic case: (activity, vl)
     "01_services_simple": ("prestations", False), "02_ventes_cutoff_fin_annee": ("ventes", False),
     "03_bnc_report_annee_precedente": ("bnc", False), "04_mixte_ventes_services": ("mixte", False),
@@ -26,6 +27,7 @@ ANSWERS = {   # what a tester would click for each synthetic case: (activity, vl
     "11_multiligne_tva_acomptes": ("prestations", False), "12_bnc_honoraires_vl_mensuel": ("bnc", True),
     "13_acompte_solde_2027": ("prestations", False), "14_ventes_avoir_csv": ("ventes", False),
     "15_neobank_ref_client": ("bnc", False), "16_mixte_tva_acompte": ("mixte", False), "17_vl_bnc_cutoff": ("bnc", True),
+    "18_qonto_csv_reference": ("bnc", False), "19_banque_cp1252_preamble": ("prestations", False), "20_revolut_state_reference": ("prestations", False),
 }
 
 
@@ -46,7 +48,7 @@ def post_file(base: str, path: Path, pause: float) -> dict | None:
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("base")
-    ap.add_argument("--cases", nargs="*", help="case folder names; default: all 17")
+    ap.add_argument("--cases", nargs="*", help="case folder names; default: all 20")
     ap.add_argument("--pause", type=float, default=0.0, help="seconds to wait before each request")
     a = ap.parse_args()
     base = a.base.rstrip("/")
