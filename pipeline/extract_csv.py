@@ -5,60 +5,81 @@ on public help pages and in open-source importers (2026-12-09) all fit one of th
 handles each of them:
 
 - one amount column (Qonto, Revolut, N26, Boursorama, Société Générale…) or separate débit / crédit columns
-  (Crédit Agricole, Caisse d'Épargne, Crédit Mutuel…), or a positive amount plus a "Sens" / "side" column;
+  (Crédit Agricole, Caisse d'Épargne, Crédit Mutuel…), or a positive amount plus a "Sens" / "side" column
+  whose words say the direction (débit, D, sortie… / crédit, C, entrée…; an unknown word leaves the sign alone);
 - French numbers ("1 234,56 €") and English ones ("1,234.56"), unicode minus, parentheses, trailing minus;
-- Windows-1252 files (most French banks) and UTF-8 with or without BOM; ";", "," or tab separators;
-- preamble lines before the header (account number, period, balance) and a repeated header or total line;
-- files without any header line (LCL style): columns are inferred from the values;
-- a status column (Qonto, Revolut): pending / declined / reverted rows are dropped;
+- dates as JJ/MM/AAAA, AAAA-MM-JJ with or without time, "12 janv. 2026"; month-first files are detected per
+  column (a second number above 12 somewhere);
+- Windows-1252 files (most French banks), UTF-8 with or without BOM, UTF-16 with or without BOM; ";", "," or tab;
+- preamble lines before the header (account number, period, balance), a repeated header, total and "Solde" lines;
+- files without any header line (LCL style): columns are inferred from the values, a pair of exclusive
+  positive numeric columns is read as débit then crédit;
+- a status column (Qonto, Revolut): pending / declined / reverted / rejeté(e) rows are dropped;
 - a reference or detail column (Qonto "Référence", N26 "Payment Reference", Revolut "Reference", Société
   Générale "Détail de l'écriture") is appended to the label: that is where clients write the invoice number.
 Several columns can look like the amount; the fee, balance, VAT, foreign-currency and original-amount columns
-are never chosen.
+are never chosen. The operation / settlement / booking date wins over the value date and over the start date.
+A recognised header with no readable date leaves `bank` empty (None) so the app can refuse the file with a reason.
 """
 from __future__ import annotations
 import csv, io, re, unicodedata
+from collections import namedtuple
 from datetime import datetime
 from .schema import Document, BankStatement, BankLine
+from .rules import NOT_A_MOVEMENT
 
-DATE_FORMATS = ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y", "%d.%m.%Y", "%Y/%m/%d", "%d/%m/%y",
-                "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M",
-                "%d/%m/%Y %H:%M:%S", "%d/%m/%Y %H:%M", "%d-%m-%Y %H:%M:%S", "%d-%m-%Y %H:%M")
+Spec = namedtuple("Spec", "exact contains exclude")       # exact folded names first, then substrings, never a name matching exclude
+Columns = namedtuple("Columns", "date label amount cents debit credit sign status extras")
+
 DELIMITERS = (";", ",", "\t")
 CURRENCY = re.compile(r"(?i)\b(eur|euros?)\b|€")
 SPACES = (" ", " ", " ", " ")
+TIME_FORMATS = ("%Y-%m-%d", "%Y/%m/%d", "%d/%m/%y", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M",
+                "%d/%m/%Y %H:%M:%S", "%d/%m/%Y %H:%M", "%d-%m-%Y %H:%M:%S", "%d-%m-%Y %H:%M")
+ISO_PREFIX = re.compile(r"^\d{4}-\d{2}-\d{2}([T ]|$)")
+NUMERIC_DATE = re.compile(r"^(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{4})$")
+TEXT_DATE = re.compile(r"^(\d{1,2})(?:er)?\s+([a-z]+)\.?\s+(\d{4})$")
+FR_MONTHS = (("janv", 1), ("jan", 1), ("fev", 2), ("mars", 3), ("mar", 3), ("avr", 4), ("mai", 5), ("juin", 6), ("juil", 7),
+             ("aou", 8), ("sep", 9), ("oct", 10), ("nov", 11), ("dec", 12))
 
-# header words: a header line names a date and an amount; folded = lowercase, no accents
+# a header line names a date and an amount, in two different cells, and holds no date value
 DATE_WORDS = ("date", "settled", "settlement", "booking", "completed", "reglement", "operation")
 AMOUNT_WORDS = ("montant", "amount", "debit", "credit", "somme")
 
-# column choice: exact folded names first, then substrings, never a name matching the exclusion
-DATE_EXACT = ("date d'operation", "date operation", "dateop", "date de l'operation", "booking date", "settlement date (utc)",
-              "settlement date", "date de reglement (utc)", "date de reglement", "date completed (utc)", "date completed",
-              "completed date", "settled_at", "date")
-DATE_CONTAINS = ("dateop", "settle", "reglement", "booking", "completed", "operation", "date")
-DATE_EXCLUDE = re.compile(r"valeur|value|emission|emitted|started|debut|\bfin\b|echeance|export|telechargement")
-LABEL_EXACT = ("libelle operation", "libelle de l'operation", "libelle", "label", "description", "nom de la contrepartie",
-               "counterparty name", "counterparty_name", "partner name", "payee", "nature de l'operation", "libelle court")
-LABEL_CONTAINS = ("libelle operation", "libelle", "label", "description", "contrepartie", "counterparty", "partner name",
-                  "payee", "nature", "beneficiaire", "tiers", "name")
-LABEL_EXCLUDE = re.compile(r"account name|nom du compte|card|carte|categor|status|statut")
-EXTRA_CONTAINS = ("payment reference", "reference", "detail", "communication", "motif", "memo", "complement", "note")
-EXTRA_EXCLUDE = re.compile(r"date|\bid\b|num|card|carte|categor")
-AMOUNT_EXACT = ("montant", "amount", "montant total (ttc)", "total amount (incl. vat)", "amount (eur)", "montant (eur)",
-                "montant(euros)", "montant (euros)", "montant de l'operation", "montant operation en euro", "montant en euros",
-                "somme")
-AMOUNT_CONTAINS = ("montant total", "total amount", "amount (eur)", "montant", "amount", "somme")
-AMOUNT_EXCLUDE = re.compile(r"tva|vat|local|orig|foreign|etranger|fee|frais|balance|solde|cents|francs|\bht\b|hors.?taxe|devise|"
-                            r"currency|exchange|taux|\brate\b|\bfx\b")
-DEBIT_CONTAINS, CREDIT_CONTAINS = ("debit",), ("credit",)
-DC_EXCLUDE = re.compile(r"card|carte|date|cents")
-SIGN_NAMES = ("sens", "side", "debit/credit", "d/c", "dc", "type de mouvement", "sens de l'operation")
+DATE = Spec(("date d'operation", "date operation", "date de l'operation", "dateop", "date comptable", "date de transaction",
+             "booking date", "settlement date (utc)", "settlement date", "date de reglement (utc)", "date de reglement",
+             "date completed (utc)", "date completed", "completed date", "date de fin (utc)", "date de fin", "settled_at", "date"),
+            ("dateop", "date d'op", "date op", "date de l'op", "date compta", "booking", "settlement", "date de reglement",
+             "completed", "date de fin", "settled", "date de transaction", "date"),
+            re.compile(r"valeur|value|emission|emitted|started|debut|echeance|export|telechargement|naissance"))
+DATE_LAST_RESORT = re.compile(r"export|telechargement|naissance|echeance")
+LABEL = Spec(("libelle operation", "libelle de l'operation", "libelle", "label", "description", "nom de la contrepartie",
+              "counterparty name", "counterparty_name", "partner name", "nom du partenaire", "payee", "nature de l'operation",
+              "libelle court", "nom"),
+             ("libelle operation", "libelle", "label", "description", "contrepartie", "counterparty", "partner name",
+              "nom du partenaire", "payee", "nature", "beneficiaire", "tiers", "name", "nom"),
+             re.compile(r"account name|nom du compte|card|carte|categor|status|statut|nombre|numero"))
+EXTRA = Spec((), ("payment reference", "reference", "detail", "communication", "motif", "memo", "complement", "note"),
+             re.compile(r"date|\bid\b|num|card|carte|categor"))
+AMOUNT = Spec(("montant", "amount", "montant total (ttc)", "total amount (incl. vat)", "amount (eur)", "montant (eur)", "montant(euros)",
+               "montant (euros)", "montant de l'operation", "montant operation en euro", "montant en euros", "somme"),
+              ("montant total", "total amount", "amount (eur)", "montant", "amount", "somme"),
+              re.compile(r"tva|vat|local|orig|foreign|etranger|fee|frais|balance|solde|cents|francs|\bht\b|hors.?taxe|devise|"
+                         r"currency|exchange|taux|\brate\b|\bfx\b"))
+CENTS = Spec((), ("amount_cents", "montant_cents", "cents"), None)
+DEBIT_CREDIT_EXCLUDE = re.compile(r"card|carte|date|cents|num")
+DEBIT = Spec((), ("debit",), DEBIT_CREDIT_EXCLUDE)
+CREDIT = Spec((), ("credit",), DEBIT_CREDIT_EXCLUDE)
+SIGN_NAMES = ("sens", "side", "debit/credit", "d/c", "dc", "sens de l'operation")
+DEBIT_WORDS = {"d", "dr", "debit", "sortie", "sorties", "depense", "depenses", "out", "outgoing", "-"}
+CREDIT_WORDS = {"c", "cr", "credit", "entree", "entrees", "recette", "recettes", "in", "incoming", "depot", "+"}
 STATUS_NAMES = ("status", "statut", "state", "etat")
-BAD_STATUS = {"pending", "declined", "reverted", "reversed", "rejected", "canceled", "cancelled", "failed", "refused",
-              "expired", "en attente", "refuse", "rejete", "annule", "annulee", "echoue", "en cours", "a venir", "programme"}
+BAD_STATUS = {"pending", "declined", "reverted", "reversed", "rejected", "canceled", "cancelled", "failed", "refused", "expired",
+              "en attente", "refuse", "refusee", "rejete", "rejetee", "annule", "annulee", "echoue", "echouee", "en echec",
+              "decline", "declinee", "expire", "expiree", "en cours", "a venir", "programme", "programmee"}
 
 
+# ---------- small parsers ----------
 def _fold(s: str) -> str:
     s = unicodedata.normalize("NFKD", (s or "").strip().strip('"'))
     s = "".join(c for c in s if not unicodedata.combining(c)).lower()
@@ -81,13 +102,10 @@ def _num(s: str) -> float | None:
     if s.startswith("-"):
         neg, s = True, s[1:]
     if "," in s and "." in s:
-        if s.rfind(",") > s.rfind("."):           # 1.234,56
-            s = s.replace(".", "").replace(",", ".")
-        else:                                       # 1,234.56
-            s = s.replace(",", "")
-    elif s.count(",") > 1:                          # 1,234,567
-        s = s.replace(",", "")
-    elif s.count(".") > 1:                          # 1.234.567
+        s = s.replace(".", "").replace(",", ".") if s.rfind(",") > s.rfind(".") else s.replace(",", "")   # 1.234,56 / 1,234.56
+    elif s.count(",") > 1:
+        s = s.replace(",", "")                                                                             # 1,234,567
+    elif s.count(".") > 1:
         s = s.replace(".", "")
     else:
         s = s.replace(",", ".")
@@ -98,16 +116,44 @@ def _num(s: str) -> float | None:
     return -v if neg else v
 
 
-def _date(s: str) -> str | None:
+def _date(s: str, month_first: bool = False) -> str | None:
     s = (s or "").strip().strip('"')
-    if "T" in s and len(s) > 19:
-        s = s[:19]
-    for f in DATE_FORMATS:
+    if ISO_PREFIX.match(s):
+        s = s[:10]
+    m = NUMERIC_DATE.match(s)
+    if m:
+        a, b, y = (int(x) for x in m.groups())
+        day, month = (b, a) if month_first else (a, b)
         try:
-            return datetime.strptime(s, f).strftime("%Y-%m-%d")
+            return datetime(y, month, day).strftime("%Y-%m-%d")
+        except ValueError:
+            return None
+    m = TEXT_DATE.match(_fold(s))
+    if m:
+        day, word, y = int(m.group(1)), m.group(2), int(m.group(3))
+        for prefix, month in FR_MONTHS:
+            if word.startswith(prefix):
+                try:
+                    return datetime(y, month, day).strftime("%Y-%m-%d")
+                except ValueError:
+                    return None
+        return None
+    for f in TIME_FORMATS:
+        try:
+            return datetime.strptime(s[:19], f).strftime("%Y-%m-%d")
         except ValueError:
             continue
     return None
+
+
+def _month_first(values: list[str]) -> bool:
+    """US files put the month first; a second number above 12 gives them away (a first one above 12 settles day-first)."""
+    firsts, seconds = [], []
+    for v in values:
+        m = NUMERIC_DATE.match((v or "").strip().strip('"'))
+        if m:
+            firsts.append(int(m.group(1))); seconds.append(int(m.group(2)))
+    return not any(a > 12 for a in firsts) and any(b > 12 for b in seconds)
 
 
 def _delimiter(line: str) -> str:
@@ -122,31 +168,124 @@ def _cells(line: str, delim: str) -> list[str]:
         return line.split(delim)
 
 
+# ---------- header and columns ----------
 def _is_header(cells: list[str]) -> bool:
     folded = [_fold(c) for c in cells]
-    return len(cells) >= 2 and any(w in c for c in folded for w in DATE_WORDS) and any(w in c for c in folded for w in AMOUNT_WORDS)
+    if sum(1 for c in folded if c) < 2 or any(_date(c) for c in folded if c):
+        return False
+    date_cells = {i for i, c in enumerate(folded) if any(w in c for w in DATE_WORDS)}
+    amount_cells = {i for i, c in enumerate(folded) if any(w in c for w in AMOUNT_WORDS)}
+    return any(i != j for i in date_cells for j in amount_cells)
 
 
-def _pick(cols: list[str], exact, contains, exclude: re.Pattern | None = None, taken=()) -> str | None:
+def _find_header(lines: list[str]) -> tuple[int, str] | None:
+    for i, line in enumerate(lines[:60]):
+        if line.strip():
+            delim = _delimiter(line)
+            if _is_header(_cells(line, delim)):
+                return i, delim
+    return None
+
+
+def _matches(col: str, spec: Spec) -> bool:
+    fc = _fold(col)
+    return fc in spec.exact or any(sub in fc and not (spec.exclude and spec.exclude.search(fc)) for sub in spec.contains)
+
+
+def _pick(cols: list[str], spec: Spec, taken=()) -> str | None:
     folded = [(c, _fold(c)) for c in cols if c not in taken]
-    for e in exact:
+    for e in spec.exact:
         for c, fc in folded:
             if fc == e:
                 return c
-    for sub in contains:
+    for sub in spec.contains:
         for c, fc in folded:
-            if sub in fc and not (exclude and exclude.search(fc)):
+            if sub in fc and not (spec.exclude and spec.exclude.search(fc)):
                 return c
     return None
 
 
 def _named(cols: list[str], names) -> str | None:
-    for c in cols:
-        if _fold(c) in names:
-            return c
-    return None
+    return next((c for c in cols if _fold(c) in names), None)
 
 
+def _columns(header: list[str]) -> Columns | None:
+    date = _pick(header, DATE) or next((c for c in header if "date" in _fold(c) and not DATE_LAST_RESORT.search(_fold(c))), None)
+    label = _pick(header, LABEL, taken=(date,))
+    amount = _pick(header, AMOUNT, taken=(date, label))
+    cents = None if amount else _pick(header, CENTS, taken=(date, label))
+    debit = _pick(header, DEBIT, taken=(date, label, amount))
+    credit = _pick(header, CREDIT, taken=(date, label, amount))
+    if not date or not label or not (amount or cents or (debit and credit)):
+        return None
+    sign, status = _named(header, SIGN_NAMES), _named(header, STATUS_NAMES)
+    taken = {date, label, amount, cents, debit, credit, sign, status}
+    extras = [c for c in header if c not in taken and _matches(c, EXTRA)]
+    return Columns(date, label, amount, cents, debit, credit, sign, status, extras)
+
+
+# ---------- rows ----------
+def _amount(cell, row, cols: Columns) -> float | None:
+    if cols.amount or cols.cents:
+        amt = _num(cell(row, cols.amount or cols.cents))
+        if amt is None:
+            return None
+        if cols.cents:
+            amt /= 100
+        if cols.sign:
+            word = _fold(cell(row, cols.sign))
+            if word in DEBIT_WORDS:
+                amt = -abs(amt)
+            elif word in CREDIT_WORDS:
+                amt = abs(amt)
+        return amt
+    deb, cred = _num(cell(row, cols.debit)), _num(cell(row, cols.credit))
+    if deb is None and cred is None:
+        return None
+    return (cred or 0) - abs(deb or 0)
+
+
+def _read_rows(rows: list[list[str]], header: list[str], cols: Columns) -> tuple[list[BankLine], int]:
+    idx = {c: header.index(c) for c in header}
+
+    def cell(row, col):
+        i = idx.get(col)
+        return row[i].strip() if col is not None and i is not None and i < len(row) else ""
+
+    month_first = _month_first([cell(r, cols.date) for r in rows])
+    out, dropped = [], 0
+    for row in rows:
+        if len(row) < 2:
+            continue
+        d = _date(cell(row, cols.date), month_first)
+        if not d:
+            continue                                        # repeated header, total line, blank line
+        if cols.status and _fold(cell(row, cols.status)) in BAD_STATUS:
+            dropped += 1
+            continue
+        label = " ".join(p for p in [cell(row, cols.label)] + [cell(row, e) for e in cols.extras] if p)
+        if NOT_A_MOVEMENT.search(label):
+            continue                                        # "Solde au 30/11", "Total" rows that carry a date
+        amt = _amount(cell, row, cols)
+        if amt is not None:
+            out.append(BankLine(d, label, amt))
+    return out, dropped
+
+
+def _finish(doc: Document, lines: list[BankLine], notes: list[str]) -> Document:
+    years: dict[str, int] = {}
+    for l in lines:
+        years[l.date[:4]] = years.get(l.date[:4], 0) + 1
+    doc.bank = BankStatement(int(max(years, key=years.get)) if years else 0, lines)
+    doc.notes.extend(notes)
+    return doc
+
+
+def _plural(n: int, word: str, adj: str) -> str:
+    return f"{n} {word}{'s' if n > 1 else ''} {adj}{'s' if n > 1 else ''}"
+
+
+# ---------- entry points ----------
 def extract(path: str) -> Document:
     with open(path, "rb") as f:
         return extract_from_bytes(f.read(), path)
@@ -156,6 +295,8 @@ def extract_from_bytes(data: bytes, name: str) -> Document:
     """The app and the CLI both start here: encoding is decided from the bytes, not guessed from the name."""
     if data[:2] in (b"\xff\xfe", b"\xfe\xff"):                 # "Unicode text" exports from Excel
         return extract_from_text(data.decode("utf-16", errors="replace"), name)
+    if b"\x00" in data[:400]:                                  # UTF-16 without BOM
+        return extract_from_text(data.decode("utf-16-le" if data[1:2] == b"\x00" else "utf-16-be", errors="replace"), name)
     try:
         return extract_from_text(data.decode("utf-8-sig"), name)
     except UnicodeDecodeError:
@@ -166,83 +307,36 @@ def extract_from_bytes(data: bytes, name: str) -> Document:
 
 def extract_from_text(raw: str, name: str) -> Document:
     doc = Document(file=name, doc_type="bank_statement")
-    lines = [l for l in raw.replace("\r\n", "\n").replace("\r", "\n").split("\n")]
     if not raw.strip():
         doc.notes.append("CSV vide")
         return doc
-    header_at, delim = None, None
-    for i, line in enumerate(lines[:60]):
-        if not line.strip():
-            continue
-        d = _delimiter(line)
-        if _is_header(_cells(line, d)):
-            header_at, delim = i, d
-            break
-    if header_at is None:
+    lines = raw.splitlines()
+    found = _find_header(lines)
+    if found is None:
         return _without_header(doc, lines)
-    skipped = sum(1 for l in lines[:header_at] if l.strip())
-    header = [c.strip() for c in _cells(lines[header_at], delim)]
-    rows = list(csv.reader(io.StringIO("\n".join(lines[header_at + 1:])), delimiter=delim))
-
-    c_date = _pick(header, DATE_EXACT, DATE_CONTAINS, DATE_EXCLUDE)
-    c_label = _pick(header, LABEL_EXACT, LABEL_CONTAINS, LABEL_EXCLUDE, taken=(c_date,))
-    c_amt = _pick(header, AMOUNT_EXACT, AMOUNT_CONTAINS, AMOUNT_EXCLUDE, taken=(c_date, c_label))
-    c_cents = None if c_amt else _pick(header, (), ("amount_cents", "montant_cents", "cents"), None, taken=(c_date, c_label))
-    c_deb = _pick(header, (), DEBIT_CONTAINS, DC_EXCLUDE, taken=(c_date, c_label, c_amt))
-    c_cred = _pick(header, (), CREDIT_CONTAINS, DC_EXCLUDE, taken=(c_date, c_label, c_amt))
-    if not c_date or not c_label or not (c_amt or c_cents or (c_deb and c_cred)):
+    at, delim = found
+    header = [c.strip() for c in _cells(lines[at], delim)]
+    cols = _columns(header)
+    if cols is None:
         doc.notes.append(f"colonnes non reconnues : {header}")
         return doc
-    c_sign, c_status = _named(header, SIGN_NAMES), _named(header, STATUS_NAMES)
-    taken = {c_date, c_label, c_amt, c_cents, c_deb, c_cred, c_sign, c_status}
-    extras = [c for c in header if c not in taken and any(k in _fold(c) for k in EXTRA_CONTAINS) and not EXTRA_EXCLUDE.search(_fold(c))]
-    idx = {c: header.index(c) for c in header}
-
-    def cell(row, col):
-        i = idx.get(col)
-        return row[i].strip() if col is not None and i is not None and i < len(row) else ""
-
-    out, years, dropped = [], {}, 0
-    for row in rows:
-        if len(row) < 2:
-            continue
-        d = _date(cell(row, c_date))
-        if not d:
-            continue                                        # repeated header, total line, blank line
-        if c_status and _fold(cell(row, c_status)) in BAD_STATUS:
-            dropped += 1
-            continue
-        if c_amt or c_cents:
-            amt = _num(cell(row, c_amt or c_cents))
-            if amt is None:
-                continue
-            if c_cents:
-                amt /= 100
-            sign = _fold(cell(row, c_sign)) if c_sign else ""
-            if sign:
-                amt = -abs(amt) if sign.startswith("d") else abs(amt)
-        else:
-            deb, cred = _num(cell(row, c_deb)), _num(cell(row, c_cred))
-            if deb is None and cred is None:
-                continue
-            amt = (cred or 0) - abs(deb or 0)
-        label = " ".join(p for p in [cell(row, c_label)] + [cell(row, e) for e in extras] if p)
-        out.append(BankLine(d, label, amt))
-        years[d[:4]] = years.get(d[:4], 0) + 1
-    year = int(max(years, key=years.get)) if years else 0
-    doc.bank = BankStatement(year, out)
-    amount_desc = c_amt or c_cents or f"{c_deb} + {c_cred}"
-    doc.notes.append(f"{len(out)} lignes, colonnes {c_date} / {c_label} / {amount_desc}")
+    rows = list(csv.reader(io.StringIO("\n".join(lines[at + 1:])), delimiter=delim))
+    out, dropped = _read_rows(rows, header, cols)
+    if not out:
+        doc.notes.append("aucune ligne datée reconnue : format de date non pris en charge")
+        return doc
+    notes = [f"{len(out)} lignes, colonnes {cols.date} / {cols.label} / {cols.amount or cols.cents or f'{cols.debit} + {cols.credit}'}"]
+    skipped = sum(1 for l in lines[:at] if l.strip())
     if skipped:
-        doc.notes.append(f"{skipped} ligne{'s' if skipped > 1 else ''} avant l'en-tête ignorée{'s' if skipped > 1 else ''} (en-tête du fichier).")
+        notes.append(_plural(skipped, "ligne", "ignorée") + " avant l'en-tête (en-tête du fichier).")
     if dropped:
-        doc.notes.append(f"{dropped} ligne{'s' if dropped > 1 else ''} ignorée{'s' if dropped > 1 else ''} (statut : opération non exécutée).")
-    return doc
+        notes.append(_plural(dropped, "ligne", "ignorée") + " (statut : opération non exécutée).")
+    return _finish(doc, out, notes)
 
 
 def _without_header(doc: Document, lines: list[str]) -> Document:
-    """No header line: the column that parses as a date is the date, the first numeric one the amount,
-    the longest text one the label (LCL exports look like this)."""
+    """No header line: the column that parses as a date is the date, the longest text column the label, and the
+    numeric columns the amount: one column as is, or two exclusive positive columns as débit then crédit (LCL style)."""
     data = [l for l in lines if l.strip()]
     delim = _delimiter(data[0])
     rows = [r for r in csv.reader(io.StringIO("\n".join(data)), delimiter=delim) if len(r) >= 2]
@@ -251,8 +345,11 @@ def _without_header(doc: Document, lines: list[str]) -> Document:
         return doc
     width = max(len(r) for r in rows)
 
+    def values(i):
+        return [r[i] for r in rows if i < len(r) and r[i].strip()]
+
     def ratio(pred, i):
-        vals = [r[i] for r in rows if i < len(r) and r[i].strip()]
+        vals = values(i)
         return (sum(1 for v in vals if pred(v)) / len(vals)) if vals else 0.0
 
     dates = [i for i in range(width) if ratio(lambda v: _date(v) is not None, i) >= 0.8]
@@ -261,16 +358,34 @@ def _without_header(doc: Document, lines: list[str]) -> Document:
     if not dates or not nums or not texts:
         doc.notes.append("colonnes non reconnues : fichier sans en-tête et sans colonne date / montant / libellé identifiable")
         return doc
-    i_date, i_amt = dates[0], nums[0]
-    i_label = max(texts, key=lambda i: sum(len(r[i]) for r in rows if i < len(r)))
-    out, years = [], {}
+    i_date, i_label = dates[0], max(texts, key=lambda i: sum(len(r[i]) for r in rows if i < len(r)))
+    pair = None
+    if len(nums) >= 2:
+        a, b = nums[0], nums[1]
+        exclusive = all(not (a < len(r) and b < len(r) and r[a].strip() and r[b].strip()) for r in rows)
+        positive = all((_num(v) or 0) >= 0 for i in (a, b) for v in values(i))
+        if exclusive and positive:
+            pair = (a, b)
+    month_first = _month_first(values(i_date))
+    out = []
     for r in rows:
-        d = _date(r[i_date]) if i_date < len(r) else None
-        amt = _num(r[i_amt]) if i_amt < len(r) else None
-        if not d or amt is None:
+        d = _date(r[i_date], month_first) if i_date < len(r) else None
+        label = r[i_label].strip() if i_label < len(r) else ""
+        if not d or NOT_A_MOVEMENT.search(label):
             continue
-        out.append(BankLine(d, r[i_label].strip() if i_label < len(r) else "", amt))
-        years[d[:4]] = years.get(d[:4], 0) + 1
-    doc.bank = BankStatement(int(max(years, key=years.get)) if years else 0, out)
-    doc.notes.append(f"{len(out)} lignes, fichier sans en-tête : colonnes déduites des valeurs (date {i_date + 1}, montant {i_amt + 1}, libellé {i_label + 1}).")
-    return doc
+        if pair:
+            deb = _num(r[pair[0]]) if pair[0] < len(r) else None
+            cred = _num(r[pair[1]]) if pair[1] < len(r) else None
+            if deb is None and cred is None:
+                continue
+            amt = (cred or 0) - abs(deb or 0)
+        else:
+            amt = _num(r[nums[0]]) if nums[0] < len(r) else None
+            if amt is None:
+                continue
+        out.append(BankLine(d, label, amt))
+    if not out:
+        doc.notes.append("aucune ligne datée reconnue : format de date non pris en charge")
+        return doc
+    where = f"débit {pair[0] + 1} / crédit {pair[1] + 1}" if pair else f"montant {nums[0] + 1}"
+    return _finish(doc, out, [f"{len(out)} lignes, fichier sans en-tête : colonnes déduites des valeurs (date {i_date + 1}, {where}, libellé {i_label + 1})."])

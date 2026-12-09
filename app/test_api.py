@@ -82,6 +82,11 @@ class Extract(Base):
         self.assertEqual(r.json()["reason"], "csv")
         self.assertIn("colonne date", r.json()["error"])
 
+    def test_csv_with_unreadable_dates_is_refused_with_its_own_reason(self):
+        r = upload(name="export.csv", mime="text/csv", data="Date;Libellé;Montant\nsemaine 1;VIR ACME;100,00\n".encode("utf-8"))
+        self.assertEqual(r.status_code, 422, r.text)
+        self.assertEqual(r.json()["reason"], "csv_dates")
+
     def test_file_name_with_accents_and_spaces_survives_the_header(self):
         r = upload(CASES / "08_urssaf_ecart" / "facture_K-3.pdf", name="facture n°3 été.pdf")
         self.assertEqual(r.status_code, 200, r.text)

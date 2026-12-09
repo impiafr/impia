@@ -259,20 +259,20 @@
     recap.scrollIntoView({behavior:'smooth',block:'start'});
     go.disabled=false;
   });
-  $('demo').addEventListener('click',async function(){   // a synthetic dossier, computed without any model call
-    var my=++run;if(ctl)ctl.abort();
+  $('demo').addEventListener('click',async function(){   // a synthetic dossier, computed without any model call; never touches the user's files or answers
+    if(ctl){say('Une analyse est en cours : attendez la fin ou cliquez « Tout effacer ».','info');return;}
+    var my=run,done=function(){go.disabled=!state.files.length};
     go.disabled=true;say('Calcul de l’exemple…','info');recap.style.display='none';
     var d=await call('/demo/dossier.json',{method:'GET'},15000);
     if(my!==run)return;
-    if(!d.ok||!d.json||!d.json.documents){say('Exemple indisponible : '+(d.error||'fichier manquant')+'.','err');go.disabled=!state.files.length;return;}
-    state.act=d.json.activity||'prestations';state.vl=d.json.vl===true?'oui':d.json.vl===false?'non':'?';pick('act',state.act);pick('vl',state.vl);
+    if(!d.ok||!d.json||!d.json.documents){say('Exemple indisponible : '+(d.error||'fichier manquant')+'.','err');done();return;}
     var res=await call('/api/compute',{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({documents:d.json.documents,activity:state.act,vl:d.json.vl,year:d.json.year||2026})},60000);
+      body:JSON.stringify({documents:d.json.documents,activity:d.json.activity,vl:d.json.vl,year:d.json.year})},60000);
     if(my!==run)return;
-    if(!res.ok){say('Calcul impossible : '+res.error+'.','err');go.disabled=!state.files.length;return;}
+    if(!res.ok){say('Calcul impossible : '+res.error+'.','err');done();return;}
     frame.srcdoc=res.json.html;recap.style.display='block';
-    say('Exemple : dossier fictif de '+d.json.documents.length+' documents. Déposez vos propres fichiers et cliquez sur « Analyser » pour le remplacer.','info');
-    recap.scrollIntoView({behavior:'smooth',block:'start'});go.disabled=!state.files.length;
+    say('Exemple : dossier fictif de '+d.json.documents.length+' documents, activité libérale (BNC) sans versement libératoire. Vos réponses ci-dessus restent les vôtres ; déposez vos fichiers et cliquez sur « Analyser » pour le remplacer.','info');
+    recap.scrollIntoView({behavior:'smooth',block:'start'});done();
   });
   function pick(id,v){$(id).querySelectorAll('button').forEach(function(b){b.setAttribute('aria-pressed',b.dataset.v===v)});}
   $('print').addEventListener('click',function(){frame.contentWindow.focus();frame.contentWindow.print();});

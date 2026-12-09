@@ -65,7 +65,7 @@ class Layouts(unittest.TestCase):
                    "Orig amount,Payment currency,Amount,Total amount,Fee,Balance\n"
                    "2026-02-01 08:00:00,2026-02-02 09:00:00,abc,TRANSFER,COMPLETED,Payment from ACME,F-2026-03,ACME,EUR,"
                    "1200.00,EUR,1200.00,1200.00,0.00,5200.00\n"
-                   "2026-02-03 08:00:00,,def,CARD_PAYMENT,REVERTED,Amazon,,,USD,-54.50,EUR,-50.00,-50.00,0.00,5200.00\n"
+                   "2026-02-03 08:00:00,2026-02-03 09:00:00,def,CARD_PAYMENT,REVERTED,Amazon,,,USD,-54.50,EUR,-50.00,-50.00,0.00,5200.00\n"
                    "2026-02-05 08:00:00,2026-02-05 08:00:00,ghi,TRANSFER,COMPLETED,To URSSAF,,,EUR,-310.50,EUR,-310.50,"
                    "-310.50,0.00,4889.50\n")
         self.assertEqual(pairs(doc), [("2026-02-02", 1200.0), ("2026-02-05", -310.5)])     # completed date, reverted dropped
@@ -130,6 +130,69 @@ class Layouts(unittest.TestCase):
         doc = read("Date;Libellé;Montant\n01/11/2026;VIR ACME;1 200,00\nDate;Libellé;Montant\n02/11/2026;CB AMAZON;-49,99\n"
                    "Total;;1 150,01\n")
         self.assertEqual(pairs(doc), [("2026-11-01", 1200.0), ("2026-11-02", -49.99)])
+
+
+class ReviewFindings(unittest.TestCase):
+    """Defects found by the spec review of 2026-12-10, each with the input that triggered it."""
+
+    def test_sign_column_words_and_unknown_values(self):
+        doc = read("Date;Libellé;Montant;Sens\n01/10/2026;VIR ACME;1200,00;Dépôt\n02/10/2026;PRLV URSSAF;310,50;Sortie\n"
+                   "03/10/2026;CB AMAZON;-49,99;-\n04/10/2026;VIR CLIENT;800,00;?\n")
+        self.assertEqual(pairs(doc), [("2026-10-01", 1200.0), ("2026-10-02", -310.5), ("2026-10-03", -49.99), ("2026-10-04", 800.0)])
+
+    def test_type_de_mouvement_is_not_a_sign_column(self):
+        doc = read("Date;Libellé;Type de mouvement;Montant\n02/10/2026;PRLV URSSAF;Prélèvement;-310,50\n03/10/2026;CB AMAZON;Carte;-49,99\n")
+        self.assertEqual(pairs(doc), [("2026-10-02", -310.5), ("2026-10-03", -49.99)])
+
+    def test_date_column_is_not_numero_d_operation(self):
+        doc = read("Date comptable;Numéro d'opération;Libellé;Débit;Crédit\n03/11/2026;00012345;VIR ACME;;1 200,00\n")
+        self.assertEqual(pairs(doc), [("2026-11-03", 1200.0)])
+        doc = read("Date de transaction;Mode de règlement;Libellé;Montant\n03/11/2026;Virement;VIR ACME;1 200,00\n")
+        self.assertEqual(pairs(doc), [("2026-11-03", 1200.0)])
+
+    def test_revolut_french_headers_use_the_end_date(self):
+        doc = read("Date de début (UTC),Date de fin (UTC),Description,Montant,État\n2026-02-01 08:00:00,2026-02-02 09:00:00,Paiement de ACME,1200.00,TERMINÉ\n")
+        self.assertEqual(pairs(doc), [("2026-02-02", 1200.0)])
+
+    def test_french_month_names_iso_millis_and_us_dates(self):
+        doc = read("Date;Libellé;Montant\n12 janv. 2026;VIR ACME;100,00\n3 février 2026;VIR ACME;200,00\n2026-10-01 08:00:00.000;VIR ACME;300,00\n")
+        self.assertEqual(pairs(doc), [("2026-01-12", 100.0), ("2026-02-03", 200.0), ("2026-10-01", 300.0)])
+        doc = read("Date,Description,Amount\n10/25/2026,Payment,100.00\n01/05/2026,Payment,200.00\n")   # a 25 as the second number: month first
+        self.assertEqual(pairs(doc), [("2026-10-25", 100.0), ("2026-01-05", 200.0)])
+
+    def test_recognised_header_without_dated_rows_gives_no_bank(self):
+        doc = read("Date;Libellé;Montant\nsemaine 1;VIR ACME;100,00\nsemaine 2;VIR ACME;200,00\n")
+        self.assertIsNone(doc.bank)
+        self.assertTrue(any("aucune ligne datée" in n for n in doc.notes), doc.notes)
+
+    def test_title_line_mentioning_operations_and_credit_is_not_the_header(self):
+        doc = read("Relevé des opérations - Crédit Agricole;;;\nDate;Libellé;Débit euros;Crédit euros\n02/07/2026;VIR ACME;;850,00\n")
+        self.assertEqual(pairs(doc), [("2026-07-02", 850.0)])
+
+    def test_headerless_row_with_reglement_and_credit_words_stays_data(self):
+        doc = read("02/08/2026;-49,99;Carte;PRLV REGLEMENT ECHEANCE CREDIT AUTO;;\n05/08/2026;1200,00;Virement;VIR ACME F-2026-21;;\n")
+        self.assertEqual(pairs(doc), [("2026-08-02", -49.99), ("2026-08-05", 1200.0)])
+
+    def test_headerless_debit_credit_pair(self):
+        doc = read("02/08/2026;CB AMAZON;49,99;\n05/08/2026;VIR ACME;;1200,00\n")
+        self.assertEqual(pairs(doc), [("2026-08-02", -49.99), ("2026-08-05", 1200.0)])
+
+    def test_label_nom_du_partenaire(self):
+        doc = read("Date;Nom du partenaire;Montant (EUR)\n02/08/2026;ACME SARL;1200,00\n")
+        self.assertEqual(doc.bank.lines[0].label, "ACME SARL")
+
+    def test_total_line_with_a_date_is_skipped(self):
+        doc = read("Date;Libellé;Montant\n01/11/2026;VIR ACME;1 200,00\n30/11/2026;Solde au 30/11/2026;1 150,01\n")
+        self.assertEqual(pairs(doc), [("2026-11-01", 1200.0)])
+
+    def test_feminine_status_values_are_dropped(self):
+        doc = read("Statut;Date;Libellé;Montant\nRejetée;01/11/2026;VIR X;500,00\nRefusée;02/11/2026;VIR Y;600,00\nRéglée;03/11/2026;VIR ACME;700,00\n")
+        self.assertEqual(pairs(doc), [("2026-11-03", 700.0)])
+
+    def test_utf16_without_bom(self):
+        data = "Date\tLibellé\tMontant\n01/11/2026\tVIR ACME\t1 200,00\n".encode("utf-16-le")
+        doc = extract_csv.extract_from_bytes(data, "x.csv")
+        self.assertEqual(pairs(doc), [("2026-11-01", 1200.0)])
 
 
 if __name__ == "__main__":

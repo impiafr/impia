@@ -130,6 +130,8 @@ def _read_document(data: bytes, name: str):
     if name.lower().endswith(".csv"):
         doc = extract_csv.extract_from_bytes(data, name)
         if doc.bank is None:        # the file is a CSV, but not a bank export we can read: say so now, not in the récapitulatif
+            if any(n.startswith("aucune ligne datée") for n in doc.notes):
+                raise Refused(422, "Export CSV reconnu, mais aucune date lisible : format attendu JJ/MM/AAAA ou AAAA-MM-JJ.", "csv_dates")
             raise Refused(422, "Export CSV non reconnu : il faut une colonne date, une colonne libellé et une colonne montant (ou débit / crédit).", "csv")
         return doc
     from pypdf import PdfReader
