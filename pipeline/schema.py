@@ -4,6 +4,7 @@ Everything downstream (rules.py) only sees these objects, so the LLM can be swap
 touching the tax logic. Amounts are floats in EUR, dates are ISO strings 'YYYY-MM-DD'.
 """
 from __future__ import annotations
+import math
 from dataclasses import dataclass, field, asdict
 from typing import Optional
 
@@ -79,6 +80,21 @@ class Document:
         return asdict(self)
 
 
+MAX_INVOICE_LINES, MAX_BANK_LINES, MAX_QUARTERS, MAX_TEXT = 2000, 10000, 48, 300   # a real dossier is far below; above is a bug or an attack
+
+
+def _num(x, default: float = 0.0) -> float:
+    """float() that refuses NaN / infinity (pydantic lets them through; JSON output would crash later)."""
+    v = float(default if x is None or x == "" else x)
+    if not math.isfinite(v):
+        raise ValueError("montant non fini")
+    return v
+
+
+def _txt(x, n: int = MAX_TEXT) -> str:
+    return str(x if x is not None else "")[:n]
+
+
 def document_from_dict(d: dict, file: str = "") -> Document:
     """Build a Document from the JSON an LLM returns (tolerant to missing keys)."""
     inv = d.get("invoice") or None
@@ -86,32 +102,38 @@ def document_from_dict(d: dict, file: str = "") -> Document:
     ur = d.get("urssaf") or None
     doc = Document(
         file=file or d.get("file", ""),
-        doc_type=d.get("doc_type", "other"),
-        issuer=Issuer(**{k: (d.get("issuer") or {}).get(k, "") for k in ("name", "activity", "siret")}),
-        confidence=float(d.get("confidence", 0.8)),
-        notes=list(d.get("notes") or []),
+        doc_type=_txt(d.get("doc_type", "other"), 40) or "other",
+        issuer=Issuer(**{k: _txt((d.get("issuer") or {}).get(k, "")) for k in ("name", "activity", "siret")}),
+        confidence=_num(d.get("confidence", 0.8), 0.8),
+        notes=[_txt(n) for n in (d.get("notes") or [])][:20],
     )
     if inv:
-        lines = [InvoiceLine(l.get("label", ""), float(l.get("amount_ht", 0)), l.get("category", "UNKNOWN") or "UNKNOWN")
+        if len(inv.get("lines") or []) > MAX_INVOICE_LINES:
+            raise ValueError(f"facture de plus de {MAX_INVOICE_LINES} lignes")
+        lines = [InvoiceLine(_txt(l.get("label")), _num(l.get("amount_ht", 0)), _txt(l.get("category"), 40) or "UNKNOWN")
                  for l in inv.get("lines") or []]
         doc.invoice = Invoice(
-            number=str(inv.get("number", "")), date=inv.get("date", ""), client=inv.get("client", ""),
-            lines=lines, total_ht=float(inv.get("total_ht", sum(l.amount_ht for l in lines))),
-            vat_rate=float(inv.get("vat_rate", 0) or 0), total_ttc=inv.get("total_ttc"),
+            number=_txt(inv.get("number")), date=_txt(inv.get("date"), 40), client=_txt(inv.get("client")),
+            lines=lines, total_ht=_num(inv.get("total_ht", sum(l.amount_ht for l in lines))),
+            vat_rate=_num(inv.get("vat_rate", 0) or 0), total_ttc=None if inv.get("total_ttc") is None else _num(inv.get("total_ttc")),
             is_credit_note=bool(inv.get("is_credit_note", False)),
         )
     if bank:
+        if len(bank.get("lines") or []) > MAX_BANK_LINES:
+            raise ValueError(f"relevé de plus de {MAX_BANK_LINES} lignes")
         lines = []
         for l in bank.get("lines") or []:
-            amt = float(l.get("amount", 0) or 0)
+            amt = _num(l.get("amount", 0) or 0)
             direction = (l.get("direction") or "").lower()
             if direction.startswith("deb") or direction.startswith("déb"):
                 amt = -abs(amt)
             elif direction.startswith("cred") or direction.startswith("créd"):
                 amt = abs(amt)
-            lines.append(BankLine(l.get("date", ""), l.get("label", ""), amt))
+            lines.append(BankLine(_txt(l.get("date"), 40), _txt(l.get("label")), amt))
         doc.bank = BankStatement(int(bank.get("year", 0) or 0), lines)
     if ur:
+        if len(ur.get("quarters") or []) > MAX_QUARTERS:
+            raise ValueError(f"récapitulatif de plus de {MAX_QUARTERS} périodes")
         qs = []
         for q in ur.get("quarters") or []:
             per = str(q.get("quarter") or q.get("period") or "").strip().upper()
@@ -126,7 +148,7 @@ def document_from_dict(d: dict, file: str = "") -> Document:
                 per = "T" + str((m - 1) // 3 + 1)
             if per not in ("T1", "T2", "T3", "T4"):
                 continue
-            qs.append(UrssafQuarter(per, q.get("category", "UNKNOWN") or "UNKNOWN", float(q.get("amount", 0) or 0)))
+            qs.append(UrssafQuarter(per, q.get("category", "UNKNOWN") or "UNKNOWN", _num(q.get("amount", 0) or 0)))
         doc.urssaf = UrssafRecap(int(ur.get("year", 0) or 0), ur.get("versement_liberatoire"), qs)
     return doc
 

@@ -6,7 +6,7 @@ Cost control: mistral-small by default, temperature 0, one retry on invalid JSON
 Time budget: the app calls set_deadline() per request so retries never outlive the hosting limit.
 """
 from __future__ import annotations
-import contextvars, json, os, re, time, urllib.error, urllib.request
+import contextvars, io, json, os, re, time, urllib.error, urllib.request
 from pypdf import PdfReader
 from .schema import Document, document_from_dict
 
@@ -72,17 +72,27 @@ def normalise_amounts(text: str) -> str:
 
 OCR_URL = os.environ.get("IMPIA_OCR_URL", "https://api.mistral.ai/v1/ocr")
 OCR_MODEL = os.environ.get("IMPIA_OCR_MODEL", "mistral-ocr-latest")
+MAX_OCR_PAGES = 20            # OCR is billed per page: never send more than this, whatever the file claims
+MAX_OUTPUT_TOKENS = 4000
+MAX_PROMPT_CHARS = 12000     # document text sent to the model; the app warns the user when a document is longer      # a 50-line statement needs far less; bounds the output bill and the parse
 
 
-def ocr_pdf(data: bytes) -> str:
+def ocr_pdf(data: bytes, n_pages: int | None = None) -> str:
     """Text of a scanned PDF through Mistral OCR (cloud only; needs MISTRAL_API_KEY). Returns "" when unavailable.
+    Only the first MAX_OCR_PAGES pages are requested (the `pages` field), so a 45,000-page file cannot run up the bill.
     Not exercised by the test suite against the real endpoint: the app tests mock this function."""
     import base64
     key = os.environ.get("MISTRAL_API_KEY")
     if not key:
         return ""
-    body = json.dumps({"model": OCR_MODEL, "document": {"type": "document_url",
-                       "document_url": "data:application/pdf;base64," + base64.b64encode(data).decode()}}).encode()
+    if n_pages is None:
+        try:
+            n_pages = len(PdfReader(io.BytesIO(data)).pages)
+        except Exception:
+            n_pages = MAX_OCR_PAGES
+    body = json.dumps({"model": OCR_MODEL, "pages": list(range(max(1, min(n_pages, MAX_OCR_PAGES)))),
+                       "document": {"type": "document_url",
+                                    "document_url": "data:application/pdf;base64," + base64.b64encode(data).decode()}}).encode()
     req = urllib.request.Request(OCR_URL, data=body, headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
     timeout = _remaining(120)
     if timeout < 1:
@@ -105,7 +115,7 @@ def _call(messages: list[dict]) -> str:
     local = "localhost" in URL or "127.0.0.1" in URL
     if not key and not local:
         raise ModelUnavailable("MISTRAL_API_KEY manquante (ou IMPIA_LLM_URL vers un Ollama local)")
-    body = json.dumps({"model": MODEL, "temperature": 0, "response_format": {"type": "json_object"},
+    body = json.dumps({"model": MODEL, "temperature": 0, "max_tokens": MAX_OUTPUT_TOKENS, "response_format": {"type": "json_object"},
                        "messages": messages}).encode()
     headers = {"Content-Type": "application/json"}
     if key:
@@ -150,12 +160,13 @@ def extract(path: str) -> Document:
 
 def extract_from_text(text: str, name: str) -> Document:
     """The model call on already-extracted text (the app receives bytes and never touches the disk)."""
+    name = name[:200]
     if len(text.strip()) < MIN_TEXT_CHARS:
         d = Document(file=name, doc_type="other", confidence=0.0)
         d.notes.append("PDF sans texte (scan ?) : OCR nécessaire")
         return d
     messages = [{"role": "system", "content": SYSTEM},
-                {"role": "user", "content": f"Nom du fichier : {name}\n\nTEXTE DU DOCUMENT :\n{text[:12000]}"}]
+                {"role": "user", "content": f"Nom du fichier : {name}\n\nTEXTE DU DOCUMENT :\n{text[:MAX_PROMPT_CHARS]}"}]
     raw = _call(messages)
     try:
         data = json.loads(raw)

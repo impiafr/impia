@@ -32,6 +32,7 @@ Spec = namedtuple("Spec", "exact contains exclude")       # exact folded names f
 Columns = namedtuple("Columns", "date label amount cents debit credit sign status extras")
 
 DELIMITERS = (";", ",", "\t")
+MAX_HEADERLESS_COLUMNS = 64
 CURRENCY = re.compile(r"(?i)\b(eur|euros?)\b|€")
 SPACES = (" ", " ", " ", " ")
 TIME_FORMATS = ("%Y-%m-%d", "%Y/%m/%d", "%d/%m/%y", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M",
@@ -344,12 +345,16 @@ def _without_header(doc: Document, lines: list[str]) -> Document:
         doc.notes.append("CSV vide")
         return doc
     width = max(len(r) for r in rows)
+    if width > MAX_HEADERLESS_COLUMNS:                   # real exports have under 30 columns; the column scan is O(columns × rows)
+        doc.notes.append(f"colonnes non reconnues : fichier sans en-tête de {width} colonnes")
+        return doc
+    sample = rows[:200]                                  # column roles are decided on a sample, not on the whole file
 
-    def values(i):
-        return [r[i] for r in rows if i < len(r) and r[i].strip()]
+    def values(i, source=rows):
+        return [r[i] for r in source if i < len(r) and r[i].strip()]
 
     def ratio(pred, i):
-        vals = values(i)
+        vals = values(i, sample)
         return (sum(1 for v in vals if pred(v)) / len(vals)) if vals else 0.0
 
     dates = [i for i in range(width) if ratio(lambda v: _date(v) is not None, i) >= 0.8]

@@ -1,2 +1,2 @@
-fastapi>=0.115
-pypdf>=4
+fastapi==0.148.0
+pypdf==6.16.2

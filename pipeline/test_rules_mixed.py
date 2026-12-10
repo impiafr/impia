@@ -54,3 +54,16 @@ class MixedActivityUrssafSplit(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SubsetBounds(unittest.TestCase):
+    def test_subset_search_gives_up_fast_on_absurd_inputs(self):
+        """2026-12-10 security review: the search is O(n × target) in time and memory; above the caps it returns None at once."""
+        import time
+        from pipeline.rules import _subset_with_sum, MAX_SUBSET_RECEIPTS
+        many = [InvoiceLine("l", 1.0, "BNC") for _ in range(MAX_SUBSET_RECEIPTS + 1)]
+        t0 = time.time()
+        self.assertIsNone(_subset_with_sum(many, 100.0))
+        self.assertIsNone(_subset_with_sum(many[:3], 1e9))
+        self.assertLess(time.time() - t0, 0.5)
+        self.assertLessEqual(abs(sum(x.amount_ht for x in _subset_with_sum(many[:5], 3.0)) - 3.0), 1)   # the normal path still works

@@ -33,12 +33,24 @@ Project from this repo, **root directory = the repo root** (the function imports
 
 ## Bank CSV exports
 
-`pipeline/extract_csv.py` reads the exports of French banks and neobanks by column names (Qonto, Revolut Business, N26, Boursorama, Crédit-Agricole / Société-Générale / LCL shapes): Windows-1252 or UTF-8, preamble lines, headerless files, status columns, reference columns appended to the label. No model call. 29 tests in `pipeline/test_extract_csv.py`; no real export has been run through it yet.
+`pipeline/extract_csv.py` reads the exports of French banks and neobanks by column names (Qonto, Revolut Business, N26, Boursorama, Crédit-Agricole / Société-Générale / LCL shapes): Windows-1252 or UTF-8, preamble lines, headerless files, status columns, reference columns appended to the label. No model call. 30 tests in `pipeline/test_extract_csv.py`; no real export has been run through it yet.
 
 ## What the API promises
 
-- `POST /api/extract`: the file (PDF or CSV) is the raw request body, its name percent-encoded in the `X-Impia-Filename` header. ≤ 4 MB (Vercel refuses larger bodies anyway; the page says the same). The body is read into memory by `index.py` itself, never through a temporary file, and dropped with the request. Answers: 415 other types (`type`), 413 above the limit (`size`), 422 corrupt file (`unreadable`), 422 PDF without a text layer when no OCR key is set (`scan`), 422 CSV that is not a readable bank export, no date / label / amount columns (`csv`), 422 CSV with a recognised header but no readable date (`csv_dates`), 503 when the model endpoint cannot be used (`model`). A PDF without a text layer goes through Mistral OCR when `MISTRAL_API_KEY` is set (the document comes back with an "OCR" warning; the OCR call is mocked in the tests).
+- `POST /api/extract`: the file (PDF or CSV) is the raw request body, its name percent-encoded in the `X-Impia-Filename` header. ≤ 4 MB (Vercel refuses larger bodies anyway; the page says the same). The body is read into memory by `index.py` itself, never through a temporary file, and dropped with the request. Answers: 415 other types (`type`), 413 above the limit (`size`), 422 corrupt file (`unreadable`), 422 PDF without a text layer when no OCR key is set (`scan`), 422 CSV that is not a readable bank export, no date / label / amount columns (`csv`), 422 CSV with a recognised header but no readable date (`csv_dates`), 422 PDF above 100 pages (`pages`), 422 scan above 20 pages when OCR is on (`scan_pages`), 503 when the model endpoint cannot be used (`model`). A PDF without a text layer goes through Mistral OCR when `MISTRAL_API_KEY` is set (the document comes back with an "OCR" warning; the OCR call is mocked in the tests).
 - `POST /api/compute`: `{documents, activity, vl, year}` → `{result, html}`. `activity` is one of `ventes`, `prestations`, `bnc`, `mixte` (or free text); `vl` true/false/null; `year` 2000–2100. Up to 20 documents, 2 MB. Malformed input is a 422 `invalid`, never a 500 that would put the content in a traceback.
 - Every error is `{"error": "<one French line>", "reason": "<stable code>"}`; no exception names reach the user, only exception types reach the logs.
 - Every response carries `Cache-Control: no-store` (fonts excepted) and `X-Content-Type-Options: nosniff`; the page carries `X-Frame-Options: DENY`; the récapitulatif is shown in an iframe sandboxed without scripts.
 - Abuse protection: 60 requests per minute per client on `/api/*` (429 beyond). `X-Forwarded-For` is only trusted on Vercel or with `IMPIA_TRUST_PROXY=1`; self-hosters behind no proxy are not spoofable. The limiter is in memory, per instance; it is a first line, not a guarantee.
+
+## Limits and hardening (security review of 2026-12-10)
+
+A fresh read-only agent reviewed the app before the first outside testers; report and fix status in the private `strategy/security-review-2026-12-10.md`. What the code enforces since then:
+
+- PDF: 100 pages at most (`pages`), text extraction stops at 20,000 characters (the model reads 12,000), one content stream above 2 MB decompressed is refused as unreadable (pypdf's zlib cap lowered), and a long document gets a note saying how many pages were read.
+- OCR: never called for a scan above 20 pages (`scan_pages`); the request names the pages explicitly, so a mis-declared file cannot be billed beyond 20 pages.
+- Model call: `max_tokens` 4000.
+- `/api/compute`: amounts must be finite (NaN, ±inf → 422), strings are cut at 300 characters, 2,000 invoice lines / 10,000 bank lines / 48 URSSAF periods at most per document, the mixed-activity subset search gives up above 200 receipts, the récapitulatif's "Écart" regex is bounded.
+- CSV: a headerless file with more than 64 columns is refused; column roles are decided on the first 200 rows.
+- Page: Content-Security-Policy (script-src 'self', no inline script: the page script lives in `public/app.js`), set both in `vercel.json` and by the API middleware; `/openapi.json` is not served; dependencies pinned in `requirements*.txt`.
+- Still a click at deploy time: a Vercel WAF rate-limit rule on `/api/extract` (deploy checklist §3). The in-process limiter is per instance and per IP only.

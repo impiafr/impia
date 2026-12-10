@@ -99,7 +99,7 @@ def is_warning(flag: str) -> bool:
 
 def biggest_amount(flag: str) -> float:
     """The écart named in the sentence; failing that, the largest amount it mentions."""
-    m = re.search(r"[ÉéE]cart[^+\-\d]*([+-]?\d+\.\d{2})", flag) or re.search(r"total ([+-]?\d+\.\d{2})", flag)
+    m = re.search(r"[ÉéE]cart[^+\-\d]{0,40}([+-]?\d+\.\d{2})", flag) or re.search(r"total ([+-]?\d+\.\d{2})", flag)
     if m:
         return abs(float(m.group(1)))
     nums = [float(x) for x in re.findall(r"\d+\.\d{2}", flag)]

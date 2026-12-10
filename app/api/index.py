@@ -30,12 +30,17 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from pipeline import rules, report, extract_csv, extract_mistral        # noqa: E402
-from pipeline.extract_mistral import ModelUnavailable, MIN_TEXT_CHARS   # noqa: E402
+from pipeline.extract_mistral import ModelUnavailable, MIN_TEXT_CHARS, MAX_OCR_PAGES, MAX_PROMPT_CHARS   # noqa: E402
+import logging, pypdf.filters   # noqa: E402
+logging.getLogger("pypdf").setLevel(logging.ERROR)        # pypdf warnings name fonts and objects, never content; the logs stay ours
+pypdf.filters.ZLIB_MAX_OUTPUT_LENGTH = 2_000_000           # one content stream above 2 MB decompressed is not an invoice: refuse instead of chewing CPU
 from pipeline.schema import document_from_dict                          # noqa: E402
 
 MAX_BYTES = 4 * 1024 * 1024          # Vercel refuses request bodies above 4.5 MB; the page promises the same limit
 MAX_DOCS = 20
 MAX_COMPUTE_BYTES = 2 * 1024 * 1024
+MAX_PAGES = 100                      # per PDF; a year of monthly statements fits, a 45,000-page file does not
+MAX_TEXT_CHARS = 20_000              # stop extracting text here: the model reads MAX_PROMPT_CHARS at most
 EXTRACTOR = os.environ.get("IMPIA_EXTRACTOR", "mistral")   # "baseline" is for tests only
 ON_VERCEL = bool(os.environ.get("VERCEL"))
 TRUST_PROXY = ON_VERCEL or os.environ.get("IMPIA_TRUST_PROXY") == "1"      # when X-Forwarded-For can be believed
@@ -46,10 +51,12 @@ ACTIVITY_TEXT = {   # what the form sends -> what rules._activity_category under
     "bnc": "Activité libérale (BNC)",
     "mixte": "Ventes + prestations de services (activité mixte)",
 }
+CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https://impia.fr; font-src 'self'; "
+       "connect-src 'self'; frame-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 SECURITY_HEADERS = {"X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
-                    "Permissions-Policy": "camera=(), microphone=(), geolocation=()"}
+                    "Permissions-Policy": "camera=(), microphone=(), geolocation=()", "Content-Security-Policy": CSP}
 
-app = FastAPI(title="Impia", docs_url=None, redoc_url=None)
+app = FastAPI(title="Impia", docs_url=None, redoc_url=None, openapi_url=None)
 
 
 def _err(status: int, message: str, reason: str) -> JSONResponse:
@@ -136,13 +143,28 @@ def _read_document(data: bytes, name: str):
         return doc
     from pypdf import PdfReader
     try:
-        text = "\n".join((p.extract_text() or "") for p in PdfReader(io.BytesIO(data)).pages)
+        reader = PdfReader(io.BytesIO(data))
+        n_pages = len(reader.pages)
     except Exception as ex:
         raise Refused(422, "Document illisible (fichier corrompu ou protégé).", "unreadable") from ex
+    if n_pages > MAX_PAGES:
+        raise Refused(422, f"Document de {n_pages} pages : {MAX_PAGES} pages au maximum par fichier. Découpez-le, ou préférez l'export CSV de votre banque.", "pages")
+    parts, total, read = [], 0, 0
+    try:
+        for page in reader.pages:            # text extraction is pure Python: stop as soon as the model has more than it can read
+            parts.append(page.extract_text() or "")
+            total += len(parts[-1]); read += 1
+            if total >= MAX_TEXT_CHARS:
+                break
+    except Exception as ex:
+        raise Refused(422, "Document illisible (fichier corrompu ou protégé).", "unreadable") from ex
+    text = "\n".join(parts)
     ocr_used = False
     if len(text.strip()) < MIN_TEXT_CHARS:
         # scan or photo: OCR through Mistral when a key exists, otherwise tell the user
-        text = extract_mistral.ocr_pdf(data) if os.environ.get("MISTRAL_API_KEY") else ""
+        if n_pages > MAX_OCR_PAGES and os.environ.get("MISTRAL_API_KEY"):     # OCR is billed per page: never send a thick scan
+            raise Refused(422, f"Scan de {n_pages} pages : {MAX_OCR_PAGES} pages au maximum pour la lecture optique. Découpez-le.", "scan_pages")
+        text = extract_mistral.ocr_pdf(data, n_pages) if os.environ.get("MISTRAL_API_KEY") else ""
         if len(text.strip()) < MIN_TEXT_CHARS:
             raise Refused(422, "Ce PDF ne contient pas de texte (scan ou photo). Exportez-le depuis votre logiciel ou votre banque, ou saisissez-le plus tard.", "scan")
         ocr_used = True
@@ -153,6 +175,9 @@ def _read_document(data: bytes, name: str):
         doc = extract_mistral.extract_from_text(extract_mistral.normalise_amounts(text), name)
     if ocr_used:
         doc.notes.append("Document lu par OCR (scan ou photo) : vérifiez chaque montant avec l'original.")
+    if total > MAX_PROMPT_CHARS:
+        doc.notes.append(f"Document long ({n_pages} pages) : seules les premières pages ont été lues ({read} sur {n_pages}). "
+                         "Pour un relevé annuel, préférez l'export CSV de votre banque.")
     return doc
 
 
@@ -165,7 +190,7 @@ def health():
 
 @app.post("/api/extract")
 async def extract(request: Request):
-    name = unquote(request.headers.get("x-impia-filename", "")).replace("\\", "/").rsplit("/", 1)[-1] or "document"
+    name = (unquote(request.headers.get("x-impia-filename", "")).replace("\\", "/").rsplit("/", 1)[-1] or "document")[:200]
     ext = name.lower().rsplit(".", 1)[-1] if "." in name else ""
     if ext not in ("pdf", "csv"):
         return _err(415, "Formats acceptés : PDF ou CSV.", "type")

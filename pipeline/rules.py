@@ -118,8 +118,13 @@ def _activity_category(activity: str) -> str:
     return "UNKNOWN"
 
 
+MAX_SUBSET_RECEIPTS, MAX_SUBSET_TARGET = 200, 200_000
+
+
 def _subset_with_sum(receipts: list, target: float) -> list | None:
     """A subset of receipts whose amounts add up to `target` (±1 €), or None. Whole euros keep the search small."""
+    if len(receipts) > MAX_SUBSET_RECEIPTS or target > MAX_SUBSET_TARGET:   # O(n × target) in time and memory: refuse to try
+        return None
     reach = {0: []}
     cap = int(round(target)) + 1
     for r in receipts:
@@ -329,11 +334,11 @@ def compute(docs: list[Document], year: int, activity: str | None = None, vl: bo
                     cat_gaps = [g for g in gaps if g[1] == cat]
                     if len(cat_gaps) >= GROUP_QUARTER_GAPS_FROM:
                         total_gap = sum(g[4] for g in cat_gaps)
-                        res.flags.append(f"URSSAF : écart sur {len(cat_gaps)} trimestres ({', '.join(g[0] for g in cat_gaps)}) en {CAT_LABEL[cat]}, total {total_gap:+.2f} €. "
+                        res.flags.append(f"URSSAF : écart sur {len(cat_gaps)} trimestres ({', '.join(g[0] for g in cat_gaps)}) en {CAT_LABEL.get(cat, cat)}, total {total_gap:+.2f} €. "
                                          f"Détail : {' · '.join(f'{g[0]} {g[4]:+.2f} €' for g in cat_gaps)}. À vérifier avant de déclarer.")
                     else:
                         for q, _, decl, cash, diff in cat_gaps:
-                            res.flags.append(f"URSSAF {q} : {decl:.2f} € déclarés vs {cash:.2f} € encaissés ({CAT_LABEL[cat]}). Écart {diff:+.2f} €, à vérifier avant de déclarer.")
+                            res.flags.append(f"URSSAF {q} : {decl:.2f} € déclarés vs {cash:.2f} € encaissés ({CAT_LABEL.get(cat, cat)}). Écart {diff:+.2f} €, à vérifier avant de déclarer.")
     else:
         res.flags.append("Aucun récapitulatif URSSAF : impossible de vérifier la cohérence avec vos déclarations trimestrielles.")
 

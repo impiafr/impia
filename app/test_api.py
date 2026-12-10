@@ -1,7 +1,7 @@
 """Seam: the HTTP API (FastAPI TestClient). Run from impia/: python -m unittest app.test_api
 Extraction is exercised with the deterministic test extractor (IMPIA_EXTRACTOR=baseline) so the tests need no model.
 Needs httpx and reportlab (requirements-dev.txt)."""
-import io, os, tempfile, unittest
+import io, json, os, tempfile, time, unittest
 from pathlib import Path
 from unittest import mock
 from urllib.parse import quote
@@ -235,3 +235,100 @@ class Page(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+def pages_pdf(n: int, text_per_page: str = "") -> bytes:
+    """n pages; textless (a drawn rectangle) unless text_per_page is given."""
+    from reportlab.pdfgen import canvas
+    buf = io.BytesIO(); c = canvas.Canvas(buf)
+    for i in range(n):
+        if text_per_page:
+            y = 800
+            for line in text_per_page.split("\n"):
+                c.drawString(40, y, f"{line} {i + 1}"); y -= 12
+        else:
+            c.rect(40, 40, 300, 400, fill=1)
+        c.showPage()
+    c.save(); return buf.getvalue()
+
+
+class Hardening(Base):
+    """Findings of the 2026-12-10 security review: cost and CPU bounds, no surprise 500."""
+
+    def test_openapi_schema_is_not_served(self):
+        self.assertEqual(client.get("/openapi.json").status_code, 404)
+
+    def test_pdf_above_the_page_cap_is_refused_before_any_reading(self):
+        r = upload(name="annee.pdf", data=pages_pdf(index.MAX_PAGES + 1))
+        self.assertEqual(r.status_code, 422, r.text)
+        self.assertEqual(r.json()["reason"], "pages")
+
+    def test_thick_scan_is_refused_before_ocr_is_called(self):
+        with mock.patch.dict(os.environ, {"MISTRAL_API_KEY": "test-key"}), \
+             mock.patch("pipeline.extract_mistral.ocr_pdf", return_value="x" * 100) as ocr:
+            r = upload(name="scan.pdf", data=pages_pdf(index.MAX_OCR_PAGES + 1))
+        self.assertEqual(r.status_code, 422, r.text)
+        self.assertEqual(r.json()["reason"], "scan_pages")
+        self.assertFalse(ocr.called)
+
+    def test_ocr_request_asks_only_for_the_first_pages(self):
+        from pipeline import extract_mistral
+        sent = {}
+        class FakeResp:
+            def __enter__(self): return io.BytesIO(json.dumps({"pages": [{"markdown": "FACTURE 1"}]}).encode())
+            def __exit__(self, *a): return False
+        def fake_open(req, timeout):
+            sent.update(json.loads(req.data)); return FakeResp()
+        with mock.patch.dict(os.environ, {"MISTRAL_API_KEY": "test-key"}), mock.patch("urllib.request.urlopen", fake_open):
+            extract_mistral.ocr_pdf(pages_pdf(3), 3)
+            self.assertEqual(sent["pages"], [0, 1, 2])
+            extract_mistral.ocr_pdf(pages_pdf(3))                     # page count unknown to the caller: counted here
+            self.assertEqual(sent["pages"], [0, 1, 2])
+            sent.clear(); extract_mistral.ocr_pdf(b"%PDF-1.4 broken", 500)
+            self.assertEqual(len(sent["pages"]), extract_mistral.MAX_OCR_PAGES)
+
+    def test_long_text_pdf_is_read_up_to_the_budget_and_says_so(self):
+        pdf = pages_pdf(40, "\n".join(["Ligne de texte de remplissage pour un relevé très long, montant 12,34 €"] * 50))
+        doc = index._read_document(pdf, "long.pdf")
+        self.assertTrue(any("premières pages" in n for n in doc.notes), doc.notes)
+        self.assertLess(int(next(n for n in doc.notes if "premières pages" in n).split("(")[2].split(" sur")[0]), 40)
+
+    def test_nan_and_infinity_amounts_are_a_422_not_a_500(self):
+        docs = case_08_documents()
+        raw = json.dumps({"documents": docs, "activity": None, "vl": None, "year": 2026})
+        bad = raw.replace('"total_ht": 2000.0', '"total_ht": NaN', 1)
+        self.assertNotEqual(bad, raw)
+        r = client.post("/api/compute", content=bad.encode(), headers={"Content-Type": "application/json"})
+        self.assertEqual(r.status_code, 422, r.text)
+        bad = raw.replace('"total_ht": 2000.0', '"total_ht": 1e400', 1)
+        r = client.post("/api/compute", content=bad.encode(), headers={"Content-Type": "application/json"})
+        self.assertEqual(r.status_code, 422, r.text)
+
+    def test_absurd_line_counts_are_refused(self):
+        inv = {"doc_type": "invoice", "file": "f.pdf", "issuer": {}, "confidence": 1, "notes": [],
+               "invoice": {"number": "1", "date": "2026-01-01", "client": "c", "total_ht": 1, "vat_rate": 0,
+                           "lines": [{"label": "l", "amount_ht": 1, "category": "BNC"}] * 2001}}
+        r = client.post("/api/compute", json={"documents": [inv], "activity": "mixte", "vl": None, "year": 2026})
+        self.assertEqual(r.status_code, 422, r.text)
+
+    def test_a_huge_bank_label_does_not_pin_the_cpu(self):
+        docs = case_08_documents()
+        bank = next(d for d in docs if d["doc_type"] == "bank_statement")
+        bank["bank"]["lines"].append({"date": "2026-06-01", "label": "Ecart" * 20000, "amount": 999.0})
+        t0 = time.time()
+        r = client.post("/api/compute", json={"documents": docs, "activity": None, "vl": None, "year": 2026})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertLess(time.time() - t0, 5)
+
+    def test_urssaf_quarter_without_category_in_a_mixed_dossier_does_not_crash(self):
+        docs = case_08_documents()
+        ur = next(d for d in docs if d["doc_type"] == "urssaf_recap")
+        for q in ur["urssaf"]["quarters"]:
+            q.pop("category", None)
+        r = client.post("/api/compute", json={"documents": docs, "activity": "mixte", "vl": None, "year": 2026})
+        self.assertEqual(r.status_code, 200, r.text)
+
+    def test_security_headers_include_a_csp_and_the_page_has_no_inline_script(self):
+        r = client.get("/")
+        self.assertIn("default-src 'self'", r.headers.get("content-security-policy", ""))
+        self.assertNotIn("<script>", r.text)
+        self.assertEqual(client.get("/app.js").status_code, 200)

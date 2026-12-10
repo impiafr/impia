@@ -197,3 +197,10 @@ class ReviewFindings(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Bounds(unittest.TestCase):
+    def test_headerless_file_with_hundreds_of_columns_is_not_scanned(self):
+        doc = read(";" * 4000 + "\n" + "\n".join("a;b" for _ in range(50)), "wide.csv")
+        self.assertIsNone(doc.bank)
+        self.assertTrue(any("colonnes non reconnues" in n for n in doc.notes))
