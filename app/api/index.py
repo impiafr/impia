@@ -17,6 +17,8 @@ import io, os, sys, time
 from collections import defaultdict, deque
 from pathlib import Path
 from typing import Optional
+import json
+import urllib.request
 from urllib.parse import unquote
 
 from fastapi import FastAPI, Request
@@ -62,6 +64,30 @@ app = FastAPI(title="Impia", docs_url=None, redoc_url=None, openapi_url=None)
 def _err(status: int, message: str, reason: str) -> JSONResponse:
     """Every refusal is one French line plus a stable machine-readable reason."""
     return JSONResponse({"error": message, "reason": reason}, status_code=status)
+
+
+def _counter_env() -> tuple[str, str]:
+    """Upstash Redis REST credentials set by the Vercel Marketplace integration (KV_* names are the older aliases)."""
+    url = os.environ.get("UPSTASH_REDIS_REST_URL") or os.environ.get("KV_REST_API_URL") or ""
+    token = os.environ.get("UPSTASH_REDIS_REST_TOKEN") or os.environ.get("KV_REST_API_TOKEN") or ""
+    return url.rstrip("/"), token
+
+
+def _count(*keys: str, by: int = 1) -> None:
+    """Anonymous usage counters (decision D12, 2026-12-12): one INCRBY per key, suffixed by month. No content, no file
+    name, no IP, no identifier ever goes in; without the env vars nothing is sent. Never raises, 2 s at most."""
+    url, token = _counter_env()
+    if not url or not token or not keys:
+        return
+    month = time.strftime("%Y-%m", time.gmtime())
+    cmds = [["INCRBY", f"impia:{k}:{month}", int(by)] for k in keys]
+    try:
+        req = urllib.request.Request(url + "/pipeline", data=json.dumps(cmds).encode(),
+                                     headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=2) as r:
+            r.read()
+    except Exception as ex:
+        _note(ex)
 
 
 def _note(ex: Exception) -> None:
@@ -184,7 +210,8 @@ def _read_document(data: bytes, name: str):
 @app.get("/api/health")
 def health():
     model = "baseline" if EXTRACTOR == "baseline" else os.environ.get("IMPIA_MISTRAL_MODEL", "mistral-small-latest")
-    return {"status": "ok", "extractor": EXTRACTOR, "model": model, "stores_documents": False,
+    url, token = _counter_env()
+    return {"status": "ok", "extractor": EXTRACTOR, "model": model, "stores_documents": False, "counters": bool(url and token),
             "limits": {"files": MAX_DOCS, "bytes": MAX_BYTES}}
 
 
@@ -197,18 +224,21 @@ async def extract(request: Request):
     data = await _body(request, MAX_BYTES)
     if data is None:
         return _err(413, f"Fichier trop volumineux ({MAX_BYTES // (1024 * 1024)} Mo maximum).", "size")
+    t0 = time.monotonic()
     try:
         doc = await run_in_threadpool(_read_document, data, name)
     except Refused as r:
+        _count(f"refused:{r.reason}")
         return _err(r.status, r.message, r.reason)
     except ModelUnavailable as ex:
-        _note(ex)
+        _note(ex); _count("refused:model")
         return _err(503, "Le modèle de lecture n'a pas répondu. Réessayez dans un instant.", "model")
     except Exception as ex:      # the file stays unreadable, the rest of the dossier continues; no traceback in the logs
-        _note(ex)
+        _note(ex); _count("refused:unreadable")
         return _err(422, "Document illisible (fichier corrompu ou protégé).", "unreadable")
     finally:
         del data
+    _count("documents", f"documents:{ext}"); _count("read_seconds", by=round(time.monotonic() - t0))
     return {"document": doc.to_dict(), "warnings": doc.notes}
 
 
@@ -240,6 +270,7 @@ async def compute(request: Request):
     activity = ACTIVITY_TEXT.get((body.activity or "").lower(), body.activity) or None
     try:
         res = rules.compute(docs, body.year, activity=activity, vl=body.vl).to_dict()
+        _count("analyses"); _count("analysis_documents", by=len(docs))
         return {"result": res, "html": report.render(res)}
     except Exception as ex:
         _note(ex)

@@ -54,3 +54,7 @@ A fresh read-only agent reviewed the app before the first outside testers; repor
 - CSV: a headerless file with more than 64 columns is refused; column roles are decided on the first 200 rows.
 - Page: Content-Security-Policy (script-src 'self', no inline script: the page script lives in `public/app.js`), set both in `vercel.json` and by the API middleware; `/openapi.json` is not served; dependencies pinned in `requirements*.txt`.
 - Still a click at deploy time: a Vercel WAF rate-limit rule on `/api/extract` (deploy checklist §3). The in-process limiter is per instance and per IP only.
+
+## Anonymous counters (decision D12, 2026-12-12)
+
+Impia stores no document and no result. The only thing it keeps is monthly counters: analyses, documents read (by extension), refusals by reason, read seconds. They are plain `INCRBY` commands sent to an Upstash Redis through its REST pipeline (`UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN`, set by the Vercel Marketplace integration; the older `KV_*` names also work). No content, no file name, no IP, no identifier is ever sent; without the env vars nothing is sent at all; a counter failure never changes a response. `/api/health` reports `counters: true` when the env vars are present. Read the numbers in the Upstash console; there is no public endpoint.

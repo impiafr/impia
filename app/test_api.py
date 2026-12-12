@@ -332,3 +332,49 @@ class Hardening(Base):
         self.assertIn("default-src 'self'", r.headers.get("content-security-policy", ""))
         self.assertNotIn("<script>", r.text)
         self.assertEqual(client.get("/app.js").status_code, 200)
+
+
+class Counters(Base):
+    """D12: anonymous monthly counters through Upstash's REST pipeline; nothing is sent without the env vars."""
+
+    def test_nothing_is_sent_without_the_env_vars(self):
+        with mock.patch.dict(os.environ, {}, clear=False), mock.patch("urllib.request.urlopen") as uo:
+            for k in ("UPSTASH_REDIS_REST_URL", "UPSTASH_REDIS_REST_TOKEN", "KV_REST_API_URL", "KV_REST_API_TOKEN"):
+                os.environ.pop(k, None)
+            r = client.post("/api/compute", json={"documents": case_08_documents(), "activity": None, "vl": None, "year": 2026})
+            self.assertEqual(r.status_code, 200)
+            self.assertFalse(uo.called)
+            self.assertFalse(client.get("/api/health").json()["counters"])
+
+    def test_counters_carry_only_key_names_never_content(self):
+        sent = []
+        class Resp:
+            def __enter__(self): return io.BytesIO(b"[]")
+            def __exit__(self, *a): return False
+        def fake_open(req, timeout):
+            sent.append((req.full_url, json.loads(req.data))); return Resp()
+        env = {"UPSTASH_REDIS_REST_URL": "https://counters.example.test/", "UPSTASH_REDIS_REST_TOKEN": "t"}
+        with mock.patch.dict(os.environ, env), mock.patch("urllib.request.urlopen", fake_open):
+            self.assertTrue(client.get("/api/health").json()["counters"])
+            r = upload(name="facture.pdf", data=pages_pdf(1, "FACTURE K-1 Clara EXEMPLAIRE 2000,00"))
+            self.assertIn(r.status_code, (200, 422))
+            r = client.post("/api/compute", json={"documents": case_08_documents(), "activity": None, "vl": None, "year": 2026})
+            self.assertEqual(r.status_code, 200)
+            r = upload(name="scan.pdf", data=pages_pdf(1))
+            self.assertEqual(r.json()["reason"], "scan")
+        urls = {u for u, _ in sent}
+        self.assertEqual(urls, {"https://counters.example.test/pipeline"})
+        cmds = [c for _, body in sent for c in body]
+        keys = {c[1] for c in cmds}
+        self.assertTrue(all(c[0] == "INCRBY" and c[1].startswith("impia:") and isinstance(c[2], int) for c in cmds), cmds)
+        self.assertTrue(any(k.startswith("impia:analyses:") for k in keys), keys)
+        self.assertTrue(any(k.startswith("impia:refused:scan:") for k in keys), keys)
+        blob = json.dumps(cmds)
+        for forbidden in ("Clara", "EXEMPLAIRE", "K-1", "facture.pdf", "scan.pdf", "2000"):
+            self.assertNotIn(forbidden, blob)
+
+    def test_counter_failure_never_breaks_a_response(self):
+        env = {"UPSTASH_REDIS_REST_URL": "https://counters.example.test", "UPSTASH_REDIS_REST_TOKEN": "t"}
+        with mock.patch.dict(os.environ, env), mock.patch("urllib.request.urlopen", side_effect=OSError("down")):
+            r = client.post("/api/compute", json={"documents": case_08_documents(), "activity": None, "vl": None, "year": 2026})
+        self.assertEqual(r.status_code, 200)

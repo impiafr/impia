@@ -97,10 +97,10 @@
   </style>
 </head>
 <body>
-<nav class="nav"><a href="https://impia.fr" class="logo"><i>i</i>mpia</a><small>bêta privée · rien n'est conservé</small></nav>
+<nav class="nav"><a href="https://impia.fr" class="logo"><i>i</i>mpia</a></nav>
 
 <header class="hero"><div class="sky" aria-hidden="true"></div>
-  <span class="tag">Revenus 2026 · déclaration 2027</span>
+  <span class="tag">Revenus 2026 · déclaration 2027 · en développement</span>
   <h1>Vérifiez votre 2042-C-PRO <em>à partir de vos documents.</em></h1>
   <p class="lead">Déposez vos factures, relevés bancaires et récapitulatifs URSSAF de l'année. Chaque document est lu, puis oublié : rien n'est enregistré sur nos serveurs.</p>
 </header>
@@ -163,6 +163,7 @@
       <li>Le texte du document est transmis au modèle de lecture (Mistral AI, France) pour en extraire les montants, dates et numéros. Pour un scan ou une photo sans texte, c'est le fichier lui-même qui est transmis à Mistral, pour la lecture optique. Rien d'autre.</li>
       <li>Les montants extraits restent <strong>dans votre navigateur</strong>. Le calcul des cases se fait sur un second appel, qui ne garde rien non plus.</li>
       <li>Le récapitulatif n'existe que dans cette page. « Tout effacer » ou fermer l'onglet : il n'en reste rien, nulle part.</li>
+      <li>Impia ne conserve ni vos documents ni vos résultats. Seuls des <strong>compteurs anonymes</strong> (nombre d'analyses, de documents et d'erreurs par mois) sont tenus pour suivre l'outil : ni contenu, ni adresse IP, ni identifiant.</li>
     </ol>
     <p>Serveurs en Europe (Francfort). Le code est public : <a href="https://github.com/impiafr-dev/impia" rel="noopener">github.com/impiafr-dev/impia</a>.</p>
   </details>
