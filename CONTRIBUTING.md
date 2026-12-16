@@ -16,8 +16,9 @@ Merci. Trois règles avant tout :
 
 ```bash
 pip install -r pipeline/requirements.txt
-python -m unittest discover -s pipeline -t .             # tests unitaires (report.render, rules.compute)
-python -m pipeline.run                                   # doit afficher Score: 10/10
+python -m unittest discover -s pipeline -t .             # tests unitaires (règles, lecteurs CSV/Excel, récapitulatif)
+python -m unittest app.test_api                          # tests de l'API (extracteur de test, aucun modèle)
+python -m pipeline.run --strict                          # doit afficher Score: 10/10 (le CI lance ces trois commandes)
 python -m pipeline.run --extractor mistral --cases testset/cases_v2 --expected testset/expected_v2.csv
 ```
 

@@ -1,5 +1,7 @@
 # Impia
 
+[![tests](https://github.com/impiafr/impia/actions/workflows/tests.yml/badge.svg)](https://github.com/impiafr/impia/actions/workflows/tests.yml)
+
 **Vérifiez votre déclaration de micro-entrepreneur (2042-C-PRO) à partir de vos vrais documents, sur votre propre machine.**
 
 Impia lit vos factures, avoirs, relevés bancaires et récapitulatifs URSSAF, calcule le chiffre d'affaires **encaissé** de l'année (hors TVA, avant abattement), indique la case du formulaire 2042-C-PRO qui correspond à votre situation, et signale ce qui ne colle pas : versement libératoire dans la mauvaise case, montant TTC au lieu de HT, facture de décembre payée en janvier, avoir non déduit, écart avec vos déclarations URSSAF.

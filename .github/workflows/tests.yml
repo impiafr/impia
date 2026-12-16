@@ -1,0 +1,32 @@
+# Engine and API tests on every push and pull request. No model, no network: the API tests run the
+# deterministic extractor (IMPIA_EXTRACTOR=baseline) and mock the OCR and counter endpoints.
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  unittest:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.14"]     # 3.12 is what Vercel runs, 3.14 what we develop on
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+      - run: pip install -r requirements-dev.txt
+      - name: Engine tests (rules, readers, report)
+        run: python -m unittest discover -s pipeline -t .
+      - name: API tests (FastAPI TestClient, baseline extractor)
+        run: python -m unittest app.test_api
+      - name: Synthetic dossiers through the rules (baseline extractor, 10/10 expected)
+        run: python -m pipeline.run --strict

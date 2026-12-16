@@ -2,6 +2,8 @@
 *
 !.gitignore
 !.gitattributes
+!.github/
+!.github/**
 !LICENSE
 !README.md
 !vercel.json

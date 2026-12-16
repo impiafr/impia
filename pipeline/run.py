@@ -25,6 +25,7 @@ def main():
     ap.add_argument("--out", default=str(ROOT / "testset" / "predictions.json"))
     ap.add_argument("--expected", default=str(ROOT / "testset" / "expected.csv"))
     ap.add_argument("--verbose", action="store_true")
+    ap.add_argument("--strict", action="store_true", help="exit 1 unless every case passes (CI)")
     ap.add_argument("--activity", help="what the user declared, e.g. 'prestations (BIC)', 'BNC', 'ventes + prestations'")
     ap.add_argument("--vl", choices=["oui", "non"], help="versement libératoire, as told by the user")
     a = ap.parse_args()
@@ -65,7 +66,9 @@ def main():
     sys.argv = ["score.py", a.out]
     sys.path.insert(0, str(ROOT / "testset"))
     import score  # noqa: E402
-    score.main(a.out, a.expected)
+    passed, total = score.main(a.out, a.expected)
+    if a.strict and passed < total:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

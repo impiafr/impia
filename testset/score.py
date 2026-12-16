@@ -30,6 +30,7 @@ def main(pred_path, expected_path=None):
         else:
             passed += 1; print(f"PASS {r['case']}")
     print(f"\nScore: {passed}/{len(rows)}")
+    return passed, len(rows)
 
 if __name__ == "__main__":
     main(sys.argv[1] if len(sys.argv) > 1 else HERE / "predictions.json", sys.argv[2] if len(sys.argv) > 2 else None)
