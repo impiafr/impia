@@ -43,6 +43,9 @@ def main():
         if any(case_dir.glob("*.csv")):
             from pipeline.extract_csv import extract as extract_csv
             docs += [extract_csv(str(p)) for p in sorted(case_dir.glob("*.csv"))]
+        if any(case_dir.glob("*.xlsx")):
+            from pipeline.extract_xlsx import extract as extract_xlsx
+            docs += [extract_xlsx(str(p)) for p in sorted(case_dir.glob("*.xlsx"))]
         res = rules.compute(docs, a.year, activity=a.activity, vl=vl)
         preds[case_dir.name] = res.to_dict()
         if a.verbose:

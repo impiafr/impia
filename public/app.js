@@ -21,7 +21,7 @@
     var refused=[],capped=0;
     Array.prototype.forEach.call(files,function(file){
       var ext=(file.name.split('.').pop()||'').toLowerCase();
-      if(ext!=='pdf'&&ext!=='csv'){refused.push('« '+file.name+' » : PDF ou CSV seulement');return;}
+      if(ext!=='pdf'&&ext!=='csv'&&ext!=='xlsx'){refused.push('« '+file.name+' » : PDF, CSV ou Excel (.xlsx) seulement');return;}
       if(file.size>MAXB){refused.push('« '+file.name+' » : plus de 4 Mo');return;}
       if(state.files.some(function(f){return f.file.name===file.name&&f.file.size===file.size}))return;
       if(state.files.length>=MAX){capped++;return;}

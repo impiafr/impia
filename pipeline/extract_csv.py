@@ -20,6 +20,7 @@ handles each of them:
 Several columns can look like the amount; the fee, balance, VAT, foreign-currency and original-amount columns
 are never chosen. The operation / settlement / booking date wins over the value date and over the start date.
 A recognised header with no readable date leaves `bank` empty (None) so the app can refuse the file with a reason.
+Excel workbooks (extract_xlsx) enter through extract_from_rows with the same header search and column roles.
 """
 from __future__ import annotations
 import csv, io, re, unicodedata
@@ -317,17 +318,36 @@ def extract_from_text(raw: str, name: str) -> Document:
         return _without_header(doc, lines)
     at, delim = found
     header = [c.strip() for c in _cells(lines[at], delim)]
+    rows = list(csv.reader(io.StringIO("\n".join(lines[at + 1:])), delimiter=delim))
+    return _with_header(doc, header, rows, skipped=sum(1 for l in lines[:at] if l.strip()))
+
+
+def extract_from_rows(rows: list[list[str]], name: str, source: str = "CSV") -> Document:
+    """Spreadsheet path (extract_xlsx): the cells are already split and every value is a string. Same header
+    search, column roles and headerless fallback as the text path; `source` names the format in the notes."""
+    doc = Document(file=name, doc_type="bank_statement")
+    rows = [[c or "" for c in r] for r in rows]
+    filled = [i for i, r in enumerate(rows) if any(c.strip() for c in r)]
+    if not filled:
+        doc.notes.append(f"{source} vide")
+        return doc
+    at = next((i for i in filled[:60] if _is_header(rows[i])), None)
+    if at is None:
+        return _without_header_rows(doc, [rows[i] for i in filled if sum(1 for c in rows[i] if c.strip()) >= 2])
+    header = [c.strip() for c in rows[at]]
+    return _with_header(doc, header, rows[at + 1:], skipped=sum(1 for i in filled if i < at))
+
+
+def _with_header(doc: Document, header: list[str], rows: list[list[str]], skipped: int) -> Document:
     cols = _columns(header)
     if cols is None:
         doc.notes.append(f"colonnes non reconnues : {header}")
         return doc
-    rows = list(csv.reader(io.StringIO("\n".join(lines[at + 1:])), delimiter=delim))
     out, dropped = _read_rows(rows, header, cols)
     if not out:
         doc.notes.append("aucune ligne datée reconnue : format de date non pris en charge")
         return doc
     notes = [f"{len(out)} lignes, colonnes {cols.date} / {cols.label} / {cols.amount or cols.cents or f'{cols.debit} + {cols.credit}'}"]
-    skipped = sum(1 for l in lines[:at] if l.strip())
     if skipped:
         notes.append(_plural(skipped, "ligne", "ignorée") + " avant l'en-tête (en-tête du fichier).")
     if dropped:
@@ -336,13 +356,16 @@ def extract_from_text(raw: str, name: str) -> Document:
 
 
 def _without_header(doc: Document, lines: list[str]) -> Document:
-    """No header line: the column that parses as a date is the date, the longest text column the label, and the
-    numeric columns the amount: one column as is, or two exclusive positive columns as débit then crédit (LCL style)."""
     data = [l for l in lines if l.strip()]
     delim = _delimiter(data[0])
-    rows = [r for r in csv.reader(io.StringIO("\n".join(data)), delimiter=delim) if len(r) >= 2]
+    return _without_header_rows(doc, [r for r in csv.reader(io.StringIO("\n".join(data)), delimiter=delim) if len(r) >= 2])
+
+
+def _without_header_rows(doc: Document, rows: list[list[str]]) -> Document:
+    """No header line: the column that parses as a date is the date, the longest text column the label, and the
+    numeric columns the amount: one column as is, or two exclusive positive columns as débit then crédit (LCL style)."""
     if not rows:
-        doc.notes.append("CSV vide")
+        doc.notes.append("colonnes non reconnues : aucune ligne à deux colonnes ou plus")
         return doc
     width = max(len(r) for r in rows)
     if width > MAX_HEADERLESS_COLUMNS:                   # real exports have under 30 columns; the column scan is O(columns × rows)

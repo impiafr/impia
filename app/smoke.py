@@ -33,7 +33,7 @@ ANSWERS = {   # what a tester would click for each synthetic case: (activity, vl
 
 def post_file(base: str, path: Path, pause: float) -> dict | None:
     """Exactly what the page sends: the raw file as the body, its name percent-encoded in a header."""
-    ctype = "text/csv" if path.suffix.lower() == ".csv" else "application/pdf"
+    ctype = {".csv": "text/csv", ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}.get(path.suffix.lower(), "application/pdf")
     req = urllib.request.Request(base + "/api/extract", data=path.read_bytes(),
                                  headers={"Content-Type": ctype, "X-Impia-Filename": quote(path.name)})
     time.sleep(pause)
@@ -69,7 +69,7 @@ def main():
         folder, boxes, must_flag = expected[name]
         act, vl = ANSWERS.get(name, (None, None))
         t0 = time.time()
-        docs = [d for p in sorted(list(folder.glob("*.pdf")) + list(folder.glob("*.csv"))) if (d := post_file(base, p, a.pause))]
+        docs = [d for p in sorted(list(folder.glob("*.pdf")) + list(folder.glob("*.csv")) + list(folder.glob("*.xlsx"))) if (d := post_file(base, p, a.pause))]
         req = urllib.request.Request(base + "/api/compute", data=json.dumps({"documents": docs, "activity": act, "vl": vl, "year": 2026}).encode(),
                                      headers={"Content-Type": "application/json"})
         time.sleep(a.pause)

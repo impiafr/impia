@@ -25,4 +25,4 @@ Toute modification de `rules.py` doit garder 10/10 sur le jeu v1 avec l'extracte
 
 ## Style
 
-Python 3.11+, pas de dépendance au-delà de `pypdf` pour le moteur. Fonctions courtes, noms en anglais, messages destinés à l'utilisateur en français. Pas de modèle de langage dans `rules.py`.
+Python 3.11+, pas de dépendance au-delà de `pypdf` et `openpyxl` pour le moteur. Fonctions courtes, noms en anglais, messages destinés à l'utilisateur en français. Pas de modèle de langage dans `rules.py`.

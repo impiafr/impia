@@ -87,6 +87,42 @@ class Extract(Base):
         self.assertEqual(r.status_code, 422, r.text)
         self.assertEqual(r.json()["reason"], "csv_dates")
 
+    def test_xlsx_bank_export_is_read_without_a_model(self):
+        import io, datetime
+        from openpyxl import Workbook
+        wb = Workbook(); ws = wb.active
+        ws.append(["Date", "Libellé", "Montant"])
+        ws.append([datetime.date(2026, 3, 28), "VIR BOUTIQUE C26-01", 702.0])
+        ws.append([datetime.date(2026, 3, 31), "VIR SORTANT AV26-01", -72.0])
+        buf = io.BytesIO(); wb.save(buf)
+        r = upload(name="export.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", data=buf.getvalue())
+        self.assertEqual(r.status_code, 200, r.text)
+        doc = r.json()["document"]
+        self.assertEqual(doc["doc_type"], "bank_statement")
+        self.assertEqual([(l["date"], l["amount"]) for l in doc["bank"]["lines"]], [("2026-03-28", 702.0), ("2026-03-31", -72.0)])
+
+    def test_xlsx_without_recognisable_columns_is_refused_like_a_csv(self):
+        import io
+        from openpyxl import Workbook
+        wb = Workbook(); ws = wb.active
+        ws.append(["Nom", "Prénom", "Ville"]); ws.append(["Dupont", "Jean", "Antony"])
+        buf = io.BytesIO(); wb.save(buf)
+        r = upload(name="contacts.xlsx", mime="application/octet-stream", data=buf.getvalue())
+        self.assertEqual(r.status_code, 422, r.text)
+        self.assertEqual(r.json()["reason"], "csv")
+        self.assertIn("Export Excel non reconnu", r.json()["error"])
+
+    def test_corrupt_or_old_xls_named_xlsx_is_unreadable(self):
+        r = upload(name="export.xlsx", mime="application/octet-stream", data=b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\x00" * 64)
+        self.assertEqual(r.status_code, 422, r.text)
+        self.assertEqual(r.json()["reason"], "unreadable")
+        self.assertIn(".xls", r.json()["error"])
+
+    def test_old_xls_extension_is_refused_with_the_save_as_hint(self):
+        r = upload(name="export.xls", mime="application/vnd.ms-excel", data=b"\xd0\xcf\x11\xe0")
+        self.assertEqual(r.status_code, 415)
+        self.assertIn("Enregistrez ce tableur en .xlsx ou en CSV", r.json()["error"])
+
     def test_file_name_with_accents_and_spaces_survives_the_header(self):
         r = upload(CASES / "08_urssaf_ecart" / "facture_K-3.pdf", name="facture n°3 été.pdf")
         self.assertEqual(r.status_code, 200, r.text)
@@ -95,7 +131,7 @@ class Extract(Base):
     def test_wrong_type_is_refused(self):
         r = upload(name="photo.jpg", mime="image/jpeg", data=b"\xff\xd8\xff")
         self.assertEqual(r.status_code, 415)
-        self.assertIn("PDF ou CSV", r.json()["error"])
+        self.assertIn("PDF, CSV ou Excel", r.json()["error"])
 
     def test_too_big_is_refused_before_processing(self):
         r = upload(name="big.pdf", data=b"%PDF-1.4 " + b"0" * (index.MAX_BYTES + 1))

@@ -1,6 +1,6 @@
 """Impia app API: two endpoints, nothing stored.
 
-POST /api/extract   one file (PDF or CSV) as the raw request body, its name percent-encoded in X-Impia-Filename
+POST /api/extract   one file (PDF, CSV or XLSX) as the raw request body, its name percent-encoded in X-Impia-Filename
                     -> one Document (JSON). The bytes are read into memory by this module, capped at MAX_BYTES,
                     and dropped with the request.
 POST /api/compute   documents + the user's answers -> Result (JSON) + the récapitulatif (HTML).
@@ -31,7 +31,7 @@ from pydantic import BaseModel, Field, ValidationError
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-from pipeline import rules, report, extract_csv, extract_mistral        # noqa: E402
+from pipeline import rules, report, extract_csv, extract_xlsx, extract_mistral        # noqa: E402
 from pipeline.extract_mistral import ModelUnavailable, MIN_TEXT_CHARS, MAX_OCR_PAGES, MAX_PROMPT_CHARS   # noqa: E402
 import logging, pypdf.filters   # noqa: E402
 logging.getLogger("pypdf").setLevel(logging.ERROR)        # pypdf warnings name fonts and objects, never content; the logs stay ours
@@ -160,12 +160,16 @@ class Refused(Exception):
 def _read_document(data: bytes, name: str):
     """Worker thread: CSV reader, or PDF text layer (OCR for scans) then the extractor. Raises Refused / ModelUnavailable."""
     extract_mistral.set_deadline(REQUEST_BUDGET_S)
-    if name.lower().endswith(".csv"):
-        doc = extract_csv.extract_from_bytes(data, name)
-        if doc.bank is None:        # the file is a CSV, but not a bank export we can read: say so now, not in the récapitulatif
+    if name.lower().endswith((".csv", ".xlsx")):
+        excel = name.lower().endswith(".xlsx")
+        doc = (extract_xlsx if excel else extract_csv).extract_from_bytes(data, name)
+        if doc.bank is None:        # a table, but not a bank export we can read: say so now, not in the récapitulatif
+            what = "Export Excel" if excel else "Export CSV"
+            if any(n.startswith(extract_xlsx.UNREADABLE) for n in doc.notes):
+                raise Refused(422, "Fichier Excel illisible : corrompu, protégé par mot de passe ou ancien format .xls (enregistrez-le en .xlsx ou en CSV).", "unreadable")
             if any(n.startswith("aucune ligne datée") for n in doc.notes):
-                raise Refused(422, "Export CSV reconnu, mais aucune date lisible : format attendu JJ/MM/AAAA ou AAAA-MM-JJ.", "csv_dates")
-            raise Refused(422, "Export CSV non reconnu : il faut une colonne date, une colonne libellé et une colonne montant (ou débit / crédit).", "csv")
+                raise Refused(422, f"{what} reconnu, mais aucune date lisible : format attendu JJ/MM/AAAA ou AAAA-MM-JJ.", "csv_dates")
+            raise Refused(422, f"{what} non reconnu : il faut une colonne date, une colonne libellé et une colonne montant (ou débit / crédit).", "csv")
         return doc
     from pypdf import PdfReader
     try:
@@ -219,8 +223,10 @@ def health():
 async def extract(request: Request):
     name = (unquote(request.headers.get("x-impia-filename", "")).replace("\\", "/").rsplit("/", 1)[-1] or "document")[:200]
     ext = name.lower().rsplit(".", 1)[-1] if "." in name else ""
-    if ext not in ("pdf", "csv"):
-        return _err(415, "Formats acceptés : PDF ou CSV.", "type")
+    if ext not in ("pdf", "csv", "xlsx"):
+        if ext in ("xls", "xlsm", "ods", "numbers"):
+            return _err(415, "Formats acceptés : PDF, CSV ou Excel (.xlsx). Enregistrez ce tableur en .xlsx ou en CSV.", "type")
+        return _err(415, "Formats acceptés : PDF, CSV ou Excel (.xlsx).", "type")
     data = await _body(request, MAX_BYTES)
     if data is None:
         return _err(413, f"Fichier trop volumineux ({MAX_BYTES // (1024 * 1024)} Mo maximum).", "size")

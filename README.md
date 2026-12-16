@@ -21,10 +21,10 @@ Licence : [AGPL-3.0](LICENSE). Vous pouvez l'utiliser, le modifier et le redistr
 ## Comment ça marche
 
 ```
-documents (PDF, CSV)  →  extraction (Mistral, local ou API)  →  règles (Python)  →  récapitulatif (HTML)
+documents (PDF, CSV, Excel)  →  extraction (Mistral, local ou API)  →  règles (Python)  →  récapitulatif (HTML)
 ```
 
-1. **Extraction** ([`pipeline/extract_mistral.py`](pipeline/extract_mistral.py), [`extract_csv.py`](pipeline/extract_csv.py)) : un document → un objet typé ([`schema.py`](pipeline/schema.py)) : facture, avoir, relevé, récapitulatif URSSAF, achat.
+1. **Extraction** ([`pipeline/extract_mistral.py`](pipeline/extract_mistral.py), [`extract_csv.py`](pipeline/extract_csv.py), [`extract_xlsx.py`](pipeline/extract_xlsx.py)) : un document → un objet typé ([`schema.py`](pipeline/schema.py)) : facture, avoir, relevé, récapitulatif URSSAF, achat.
 2. **Règles** ([`pipeline/rules.py`](pipeline/rules.py)) : encaissé, pas facturé ; HT ; avoirs remboursés déduits ; acomptes et paiements en plusieurs fois ; catégorie → case (5KO / 5KP / 5HQ, ou 5TA / 5TB / 5TE avec versement libératoire) ; comparaison trimestre par trimestre avec l'URSSAF ; 5HY jamais.
 3. **Récapitulatif** ([`pipeline/report.py`](pipeline/report.py)) : les cases, les points à vérifier, et la provenance de chaque montant.
 
