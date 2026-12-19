@@ -213,7 +213,9 @@ def _cache_put(path: str, doc: Document) -> None:
 
 
 DEBIT_KW = re.compile(r"^(CB|CARTE|PRLV|PRELEVEMENT|PRÉLÈVEMENT|RETRAIT|FRAIS|COMMISSION|ACHAT|COTIS)|VIR(EMENT)? SORTANT|VIR(EMENT)? EMIS|ÉMIS", re.I)
-CREDIT_KW = re.compile(r"^(VIR(EMENT)?(?! SORTANT)(?! EMIS)|REMISE|ENCAISSEMENT|VERSEMENT)", re.I)
+# Only words that cannot mean an outgoing payment. Most French banks print an outgoing SEPA transfer as
+# « VIR SEPA <bénéficiaire> » or « VIREMENT <bénéficiaire> » with no EMIS: a bare VIR is never forced to credit.
+CREDIT_KW = re.compile(r"^(REMISE|ENCAISSEMENT|VERSEMENT|VIR(EMENT)?( SEPA)?( INST(ANTANE)?)? RE[CÇ]U|VIR(EMENT)?( SEPA)? EN VOTRE FAVEUR|VIREMENT DE )", re.I)
 
 
 def _fix_bank_signs(doc: Document) -> None:

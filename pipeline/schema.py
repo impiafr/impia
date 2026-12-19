@@ -7,6 +7,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field, asdict
 from typing import Optional
+from .dates import parse_date
 
 CATEGORIES = ("BIC_VENTES", "BIC_SERVICES", "BNC", "UNKNOWN")
 DOC_TYPES = ("invoice", "credit_note", "bank_statement", "urssaf_recap", "expense", "other")
@@ -95,6 +96,13 @@ def _txt(x, n: int = MAX_TEXT) -> str:
     return str(x if x is not None else "")[:n]
 
 
+def _date_txt(x) -> str:
+    """'15/03/2026', '15 mars 2026', '2026-03-15T10:00' all become '2026-03-15'; what cannot be read stays as
+    written, and the rules call it « date non reconnue » rather than « hors année »."""
+    raw = _txt(x, 40).strip()
+    return parse_date(raw) or raw
+
+
 def document_from_dict(d: dict, file: str = "") -> Document:
     """Build a Document from the JSON an LLM returns (tolerant to missing keys)."""
     inv = d.get("invoice") or None
@@ -113,7 +121,7 @@ def document_from_dict(d: dict, file: str = "") -> Document:
         lines = [InvoiceLine(_txt(l.get("label")), _num(l.get("amount_ht", 0)), _txt(l.get("category"), 40) or "UNKNOWN")
                  for l in inv.get("lines") or []]
         doc.invoice = Invoice(
-            number=_txt(inv.get("number")), date=_txt(inv.get("date"), 40), client=_txt(inv.get("client")),
+            number=_txt(inv.get("number")), date=_date_txt(inv.get("date")), client=_txt(inv.get("client")),
             lines=lines, total_ht=_num(inv.get("total_ht", sum(l.amount_ht for l in lines))),
             vat_rate=_num(inv.get("vat_rate", 0) or 0), total_ttc=None if inv.get("total_ttc") is None else _num(inv.get("total_ttc")),
             is_credit_note=bool(inv.get("is_credit_note", False)),
@@ -129,7 +137,7 @@ def document_from_dict(d: dict, file: str = "") -> Document:
                 amt = -abs(amt)
             elif direction.startswith("cred") or direction.startswith("créd"):
                 amt = abs(amt)
-            lines.append(BankLine(_txt(l.get("date"), 40), _txt(l.get("label")), amt))
+            lines.append(BankLine(_date_txt(l.get("date")), _txt(l.get("label")), amt))
         doc.bank = BankStatement(int(bank.get("year", 0) or 0), lines)
     if ur:
         if len(ur.get("quarters") or []) > MAX_QUARTERS:

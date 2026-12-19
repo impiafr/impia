@@ -25,7 +25,6 @@ Excel workbooks (extract_xlsx) enter through extract_from_rows with the same hea
 from __future__ import annotations
 import csv, io, re, unicodedata
 from collections import namedtuple
-from datetime import datetime
 from .schema import Document, BankStatement, BankLine
 from .rules import NOT_A_MOVEMENT
 
@@ -36,13 +35,7 @@ DELIMITERS = (";", ",", "\t")
 MAX_HEADERLESS_COLUMNS = 64
 CURRENCY = re.compile(r"(?i)\b(eur|euros?)\b|€")
 SPACES = (" ", " ", " ", " ")
-TIME_FORMATS = ("%Y-%m-%d", "%Y/%m/%d", "%d/%m/%y", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M",
-                "%d/%m/%Y %H:%M:%S", "%d/%m/%Y %H:%M", "%d-%m-%Y %H:%M:%S", "%d-%m-%Y %H:%M")
-ISO_PREFIX = re.compile(r"^\d{4}-\d{2}-\d{2}([T ]|$)")
-NUMERIC_DATE = re.compile(r"^(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{4})$")
-TEXT_DATE = re.compile(r"^(\d{1,2})(?:er)?\s+([a-z]+)\.?\s+(\d{4})$")
-FR_MONTHS = (("janv", 1), ("jan", 1), ("fev", 2), ("mars", 3), ("mar", 3), ("avr", 4), ("mai", 5), ("juin", 6), ("juil", 7),
-             ("aou", 8), ("sep", 9), ("oct", 10), ("nov", 11), ("dec", 12))
+from .dates import parse_date, NUMERIC_DATE   # the date parser is shared with the schema boundary
 
 # a header line names a date and an amount, in two different cells, and holds no date value
 DATE_WORDS = ("date", "settled", "settlement", "booking", "completed", "reglement", "operation")
@@ -118,34 +111,7 @@ def _num(s: str) -> float | None:
     return -v if neg else v
 
 
-def _date(s: str, month_first: bool = False) -> str | None:
-    s = (s or "").strip().strip('"')
-    if ISO_PREFIX.match(s):
-        s = s[:10]
-    m = NUMERIC_DATE.match(s)
-    if m:
-        a, b, y = (int(x) for x in m.groups())
-        day, month = (b, a) if month_first else (a, b)
-        try:
-            return datetime(y, month, day).strftime("%Y-%m-%d")
-        except ValueError:
-            return None
-    m = TEXT_DATE.match(_fold(s))
-    if m:
-        day, word, y = int(m.group(1)), m.group(2), int(m.group(3))
-        for prefix, month in FR_MONTHS:
-            if word.startswith(prefix):
-                try:
-                    return datetime(y, month, day).strftime("%Y-%m-%d")
-                except ValueError:
-                    return None
-        return None
-    for f in TIME_FORMATS:
-        try:
-            return datetime.strptime(s[:19], f).strftime("%Y-%m-%d")
-        except ValueError:
-            continue
-    return None
+_date = parse_date
 
 
 def _month_first(values: list[str]) -> bool:

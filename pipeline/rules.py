@@ -11,8 +11,9 @@ Rule set (see impia/research/2042-c-pro-rules.md):
 from __future__ import annotations
 import re
 from collections import Counter, defaultdict
+from .dates import is_iso_day
 from dataclasses import dataclass, field
-from .schema import Document, Invoice, BankLine, UrssafRecap
+from .schema import Document, Invoice, BankLine, UrssafRecap, UrssafQuarter
 
 BOXES = {"BIC_VENTES": ("5KO", "5TA"), "BIC_SERVICES": ("5KP", "5TB"), "BNC": ("5HQ", "5TE")}
 TOL = 0.5  # euros
@@ -23,7 +24,8 @@ NOT_A_MOVEMENT = re.compile(r"^\s*(solde|total|sous-total|report|nouveau solde|a
 
 NOT_TURNOVER = re.compile(
     r"\b(maman|papa|cadeau|anniv|livret|epargne|épargne|depuis mon|vers mon|interne|rembours|amazon|"
-    r"remboursement|pret|prêt|caf|pole emploi|pôle emploi|salaire|loyer re[cç]u)\b", re.I)
+    r"remboursement|pret|prêt|caf|pole emploi|pôle emploi|salaire|loyer re[cç]u|"
+    r"urssaf|dgfip|impots?|impôts?|tresor public|trésor public|finances publiques|cpam|ameli)\b", re.I)
 
 
 @dataclass
@@ -54,25 +56,82 @@ class Result:
                 "activity": self.activity, "activity_source": self.activity_source, "documents": self.documents}
 
 
-def quarter(date: str) -> str:
-    return "T" + str((int(date[5:7]) - 1) // 3 + 1)
+def quarter(date: str) -> str | None:
+    """'2026-08-30' -> 'T3'; None when the month cannot be read (the caller then compares the year only)."""
+    m = re.match(r"^\d{4}-(\d{1,2})", date or "")
+    return "T" + str((int(m.group(1)) - 1) // 3 + 1) if m and 1 <= int(m.group(1)) <= 12 else None
 
 
-def _find_bank_lines(inv: Invoice, bank_lines: list[BankLine]) -> list[BankLine]:
+def _expected_ttc(inv: Invoice) -> float:
+    return abs(inv.total_ttc if inv.total_ttc is not None else inv.total_ht * (1 + inv.vat_rate / 100))
+
+
+def _find_bank_lines(inv: Invoice, bank_lines: list[BankLine], taken=frozenset()) -> tuple[list[BankLine], str]:
     """All bank movements paying an invoice: by invoice number in the label (several lines = instalments),
-    else one line by amount + client."""
+    else one line by amount + client. Returns (lines, "number" | "amount" | ""). A line found by amount is
+    never given to two invoices (`taken`): two 100 € invoices to the same client are not paid by one 100 €
+    transfer. A line found by number may be shared (one transfer paying F-1 and F-2); compute() splits it."""
     num = inv.number.strip()
-    expected = inv.total_ttc if inv.total_ttc is not None else inv.total_ht * (1 + inv.vat_rate / 100)
+    expected = _expected_ttc(inv)
     sign = -1 if inv.is_credit_note else 1
     cands = [l for l in bank_lines if num and re.search(r"(?<![\w-])" + re.escape(num) + r"(?![\w-])", l.label)]
     cands = [l for l in cands if l.amount * sign > 0]
     if cands:
-        return cands
+        return cands, "number"
     # fallback: same amount and a client word (4+ letters, accents ignored) in the label
     client_toks = [t for t in re.findall(r"\w+", _fold(inv.client)) if len(t) >= 4]
-    cands = [l for l in bank_lines if l.amount * sign > 0 and abs(abs(l.amount) - abs(expected)) < TOL
+    cands = [l for l in bank_lines if id(l) not in taken and l.amount * sign > 0 and abs(abs(l.amount) - expected) < TOL
              and any(t in _fold(l.label) for t in client_toks)]
-    return cands[:1]
+    return cands[:1], ("amount" if cands else "")
+
+
+def _share(pl: BankLine, inv: Invoice, claims: dict) -> BankLine:
+    """One transfer whose label names several invoices pays each of them its own amount when the sum matches,
+    its share otherwise. Never more in total than the transfer itself."""
+    invs = claims.get(id(pl), [])
+    if len(invs) <= 1:
+        return pl
+    exp = {id(i): _expected_ttc(i) for i in invs}
+    total = sum(exp.values())
+    if abs(total - abs(pl.amount)) < TOL:
+        part = exp[id(inv)]
+    else:
+        part = abs(pl.amount) * exp[id(inv)] / total if total else abs(pl.amount) / len(invs)
+    return BankLine(pl.date, pl.label, part if pl.amount >= 0 else -part)
+
+
+def _merge_recaps(docs: list[Document], year: int, default_cat: str) -> tuple:
+    """Every URSSAF document of the dossier, as one récapitulatif: four quarterly PDFs equal one annual one,
+    an attestation next to the historique does not double anything. Returns (recap or None, flags)."""
+    recaps = [d.urssaf for d in docs if d.urssaf]
+    flags = []
+    if not recaps:
+        return None, flags
+    if default_cat in BOXES:
+        # same principle as for invoice lines: one activity, one category, whatever the recap's wording
+        for r in recaps:
+            for q in r.quarters:
+                q.category = default_cat
+    for r in recaps:
+        if not r.year and r.quarters:
+            r.year = year
+            flags.append(f"Année d'un récapitulatif URSSAF non lue : supposée {year}. Vérifiez le document.")
+    same = [r for r in recaps if r.year == year]
+    if not same:
+        return recaps[0], flags
+    amounts: dict = {}
+    for r in same:
+        for q in r.quarters:
+            key = (q.quarter, q.category)
+            if key in amounts and abs(amounts[key] - q.amount) >= TOL:
+                flags.append(f"URSSAF {q.quarter} ({CAT_LABEL.get(q.category, q.category)}) : deux montants différents dans vos documents, "
+                             f"{_eur(amounts[key])} et {_eur(q.amount)} ; {_eur(amounts[key])} retenu, à vérifier.")
+                continue
+            amounts.setdefault(key, q.amount)
+    vls = [r.versement_liberatoire for r in same if r.versement_liberatoire is not None]
+    vl = True if any(vls) else (False if vls else None)
+    merged = UrssafRecap(year, vl, [UrssafQuarter(q, c, a) for (q, c), a in sorted(amounts.items())])
+    return merged, flags
 
 
 def _majority_activity(docs: list[Document]) -> str:
@@ -158,18 +217,21 @@ def _dedupe_invoices(docs: list[Document]) -> tuple[list[Document], list[tuple[s
     return kept, [(num, n + 1) for num, n in dups.items()]
 
 
-def _bank_lines(docs: list[Document]) -> tuple[list[BankLine], int]:
+def _bank_lines(docs: list[Document]) -> tuple[list[BankLine], int, int]:
     """Movements of every statement, minus balance / total lines, minus movements already seen in ANOTHER statement
     (monthly PDFs next to the yearly export, or the same file twice). A same-day repeat inside one statement is real
     (two identical card payments) and is kept. Only real statements feed the cash side: an extractor may hallucinate
     a "bank" block on an invoice whose footer says "Paiement par virement…", and that must never count as a receipt."""
     seen: dict = {}
-    out, dup = [], 0
+    out, dup, undated = [], 0, 0
     for i, d in enumerate(docs):
         if not (d.bank and d.doc_type == "bank_statement"):
             continue
         for l in d.bank.lines:
             if NOT_A_MOVEMENT.search(l.label):
+                continue
+            if not is_iso_day(l.date):          # the schema already tried every known format: this one is unreadable
+                undated += 1
                 continue
             key = (l.date, _fold(l.label).strip(), round(l.amount, 2))
             if key in seen and seen[key] != i:
@@ -177,7 +239,7 @@ def _bank_lines(docs: list[Document]) -> tuple[list[BankLine], int]:
                 continue
             seen.setdefault(key, i)
             out.append(l)
-    return out, dup
+    return out, dup, undated
 
 
 def _document_summary(d: Document) -> dict:
@@ -264,8 +326,7 @@ def compute(docs: list[Document], year: int, activity: str | None = None, vl: bo
     says nothing (None), the documents decide and the récapitulatif says so. A user answer that contradicts the
     documents is applied, and flagged."""
     invoices, dup_invoices = _dedupe_invoices([d for d in docs if d.doc_type in ("invoice", "credit_note") and d.invoice])
-    bank_lines, dup_bank = _bank_lines(docs)
-    recap = next((d.urssaf for d in docs if d.urssaf), None)
+    bank_lines, dup_bank, undated_bank = _bank_lines(docs)
     user_activity, doc_activity = activity, _majority_activity(docs)
     if activity is None:
         activity = doc_activity
@@ -274,10 +335,7 @@ def compute(docs: list[Document], year: int, activity: str | None = None, vl: bo
     is_mixed = _activity_is_mixed(activity)
     if activity_source == "documents" and default_cat not in BOXES and not is_mixed:
         activity_source = "unknown"           # the documents name an activity the rules cannot place
-    if recap and default_cat in BOXES:
-        # same principle as for invoice lines: one activity, one category, whatever the recap's wording
-        for q in recap.quarters:
-            q.category = default_cat
+    recap, recap_flags = _merge_recaps(docs, year, default_cat)
 
     if vl is None:
         vl = bool(recap.versement_liberatoire) if recap and recap.versement_liberatoire is not None else False
@@ -293,8 +351,12 @@ def compute(docs: list[Document], year: int, activity: str | None = None, vl: bo
         res.flags.append(f"{_plural(len(unused), 'document')} non pris en compte : "
                          + ", ".join(f"{s['file']} ({s['kind'].lower()})" for s in unused[:6]) + ("…" if len(unused) > 6 else "")
                          + ". Si c'est une facture, un relevé ou un récapitulatif URSSAF, le fichier n'a pas été lu correctement : à vérifier.")
+    res.flags.extend(recap_flags)
     for num, n in dup_invoices:
         res.flags.append(f"{num} : déposée {n} fois, comptée une fois.")
+    if undated_bank:
+        res.flags.append(f"{_plural(undated_bank, 'mouvement bancaire')} à date illisible : ignoré{'s' if undated_bank > 1 else ''}. "
+                         "Vérifiez le relevé si un encaissement manque.")
     if dup_bank:
         res.flags.append(f"{_plural(dup_bank, 'mouvement')} présent{'s' if dup_bank > 1 else ''} dans plusieurs relevés "
                          f"(périodes qui se recouvrent) : compté{'s' if dup_bank > 1 else ''} une fois.")
@@ -306,19 +368,37 @@ def compute(docs: list[Document], year: int, activity: str | None = None, vl: bo
     unknown_used = False
 
     have_bank = bool(bank_lines)
-    matched_bank_ids = set()
+    matched_bank_ids, taken = set(), set()
+    claims: dict = defaultdict(list)          # id(bank line) -> invoices whose number its label carries
+    if have_bank:
+        for d in invoices:
+            found, how = _find_bank_lines(d.invoice, bank_lines)
+            if how == "number":
+                for pl in found:
+                    claims[id(pl)].append(d.invoice)
+    shared_told = set()
 
     # 1. invoices and credit notes -> receipts, dated by the bank movement
     for d in invoices:
         inv = d.invoice
+        undated = False
         if have_bank:
-            paid = _find_bank_lines(inv, bank_lines)
+            paid, how = _find_bank_lines(inv, bank_lines, taken)
             if not paid:
                 if inv.date[:4] <= str(year):
-                    res.excluded.append(f"{inv.number} ({inv.date}) : aucun encaissement trouvé sur le relevé {year} -> non déclarée en {year}")
+                    res.excluded.append(f"{inv.number} ({_fr_date(inv.date)}) : aucun encaissement trouvé sur le relevé {year} -> non déclarée en {year}")
                 continue
             for pl in paid:
                 matched_bank_ids.add(id(pl))
+                taken.add(id(pl))
+                others = claims.get(id(pl), [])
+                if len(others) > 1 and id(pl) not in shared_told:
+                    shared_told.add(id(pl))
+                    exact = abs(sum(_expected_ttc(i) for i in others) - abs(pl.amount)) < TOL
+                    res.flags.append(f"Virement du {_fr_date(pl.date)} « {pl.label} » ({_eur(pl.amount)}) : règle {len(others)} factures "
+                                     f"({', '.join(i.number for i in others)}), " + ("réparti par facture." if exact else
+                                     "montant différent du total des factures, réparti au prorata. À confirmer."))
+            paid = [_share(pl, inv, claims) for pl in paid]
             in_year = [pl for pl in paid if pl.date[:4] == str(year)]
             if not in_year:
                 res.excluded.append(f"{inv.number} : encaissée le {_fr_date(paid[0].date)}, hors {year}")
@@ -333,21 +413,29 @@ def compute(docs: list[Document], year: int, activity: str | None = None, vl: bo
         else:
             line = None
             pay_date, inferred = inv.date, True
-        if pay_date[:4] != str(year):
+            if not is_iso_day(pay_date):     # no statement to date it, and the invoice date could not be read
+                undated = True
+                res.flags.append(f"{inv.number} : date « {pay_date or 'absente'} » non reconnue ; comptée en {year}, à confirmer.")
+        if pay_date[:4] != str(year) and not undated:
             res.excluded.append(f"{inv.number} : encaissée le {_fr_date(pay_date)}, hors {year}")
             continue
         sign = -1 if inv.is_credit_note else 1
+        # A credit note's lines count negative whatever sign the reader gave them. An invoice's lines keep their
+        # own sign, so a « Remise » or « Acompte déjà versé » line subtracts instead of adding.
+        signed = (lambda a: -abs(a)) if sign < 0 else (lambda a: a)
         lines = list(inv.lines) or [type("L", (), {"label": "", "amount_ht": inv.total_ht, "category": "UNKNOWN"})()]
         # Cash basis: what counts is what the bank received. When the movement is matched by invoice
         # number, its amount (back to HT if VAT applies) is the truth; the invoice text is only a hint.
         # This also neutralises an amount misread by the extractor and handles partial payments.
         if have_bank and line is not None:
             cashed_ht = round(abs(line.amount) / (1 + inv.vat_rate / 100), 2)
-            invoiced_ht = round(abs(sum(l.amount_ht for l in lines)) or abs(inv.total_ht), 2)
+            invoiced_ht = round(abs(sum(signed(l.amount_ht) for l in lines)) or abs(inv.total_ht), 2)
             if abs(cashed_ht - invoiced_ht) >= 1:
                 res.flags.append(f"{inv.number} : facture {_eur(invoiced_ht)} HT, encaissé {_eur(cashed_ht)} HT le {_fr_date(line.date)}. Montant encaissé retenu.")
                 scale = cashed_ht / invoiced_ht if invoiced_ht else 0
-                lines = [type("L", (), {"label": l.label, "amount_ht": (abs(l.amount_ht) * scale if invoiced_ht else cashed_ht), "category": l.category})() for l in lines]
+                lines = [type("L", (), {"label": l.label, "amount_ht": (signed(l.amount_ht) * scale if invoiced_ht else cashed_ht * sign), "category": l.category})() for l in lines]
+                signed = lambda a: a                 # already signed and scaled
+        per_cat: dict = defaultdict(float)           # one receipt per category and invoice: discount lines net out
         for l in lines:
             # A single-activity issuer can only have one category: the declared activity wins over
             # the per-line guess. Only mixed activities (sales + services) rely on line classification.
@@ -358,7 +446,10 @@ def compute(docs: list[Document], year: int, activity: str | None = None, vl: bo
                     res.flags.append(f"{inv.number} : catégorie inconnue, classée en prestations de services. À confirmer.")
                 else:
                     unknown_used = True          # one sentence for the whole dossier, below, not one per invoice
-            amt = abs(l.amount_ht) * sign
+            per_cat[cat] += signed(l.amount_ht)
+        for cat, amt in per_cat.items():
+            if abs(amt) < 0.005:
+                continue
             res.receipts.append(Receipt(pay_date, amt, cat,
                                         f"{'avoir' if sign < 0 else 'facture'} {inv.number} · {'date facture' if inferred else 'virement ' + pay_date}",
                                         inferred))
@@ -373,7 +464,7 @@ def compute(docs: list[Document], year: int, activity: str | None = None, vl: bo
         if id(l) in matched_bank_ids or l.amount <= 0 or l.date[:4] != str(year):
             continue
         if NOT_TURNOVER.search(l.label):
-            res.excluded.append(f"Relevé du {_fr_date(l.date)} « {l.label} » {_eur(l.amount)} : hors chiffre d'affaires (personnel / remboursement / épargne)")
+            res.excluded.append(f"Relevé du {_fr_date(l.date)} « {l.label} » {_eur(l.amount)} : hors chiffre d'affaires (personnel, remboursement, épargne ou organisme)")
             continue
         if own and any(t in re.sub(r"[^\w ]", " ", _fold(l.label)).split() for t in own):
             res.excluded.append(f"Relevé du {_fr_date(l.date)} « {l.label} » {_eur(l.amount)} : virement à votre propre nom, considéré comme personnel. À confirmer.")
@@ -423,7 +514,8 @@ def compute(docs: list[Document], year: int, activity: str | None = None, vl: bo
         else:
             cash_q = defaultdict(float)
             for r in res.receipts:
-                cash_q[(quarter(r.date), r.category)] += r.amount_ht
+                if quarter(r.date):
+                    cash_q[(quarter(r.date), r.category)] += r.amount_ht
             gaps = []   # (quarter, category, declared, cashed, diff), quarters in order
             for key in sorted(set(list(cash_q) + list(decl_q))):
                 diff = cash_q[key] - decl_q[key]
