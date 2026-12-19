@@ -100,12 +100,19 @@ def is_warning(flag: str) -> bool:
             or f.startswith("activité non précisée") or f.startswith("vous avez indiqué"))
 
 
+NUM = r"(?:[+-]?\d{1,3}(?:[ \u202f\u00a0]\d{3})*,\d{2}|[+-]?\d+\.\d{2})"   # « 3 000,00 » (rules.py) or 3000.00 (older sentences)
+
+
+def _to_float(txt: str) -> float:
+    return float(re.sub(r"[ \u202f\u00a0]", "", txt).replace(",", "."))
+
+
 def biggest_amount(flag: str) -> float:
     """The écart named in the sentence; failing that, the largest amount it mentions."""
-    m = re.search(r"[ÉéE]cart[^+\-\d]{0,40}([+-]?\d+\.\d{2})", flag) or re.search(r"total ([+-]?\d+\.\d{2})", flag)
+    m = re.search(r"[ÉéE]cart[^+\-\d]{0,40}(" + NUM + ")", flag) or re.search(r"total (" + NUM + ")", flag)
     if m:
-        return abs(float(m.group(1)))
-    nums = [float(x) for x in re.findall(r"\d+\.\d{2}", flag)]
+        return abs(_to_float(m.group(1)))
+    nums = [abs(_to_float(x)) for x in re.findall(NUM, flag)]
     return max(nums) if nums else 0.0
 
 

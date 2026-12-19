@@ -1,4 +1,5 @@
 """Seam: rules.compute(docs, year) -> Result. Run from impia/: python -m unittest discover -s pipeline -t ."""
+import re
 import unittest
 from pipeline.schema import Document, Issuer, Invoice, InvoiceLine, BankStatement, BankLine, UrssafRecap, UrssafQuarter
 from pipeline import rules
@@ -44,7 +45,7 @@ class ManyQuarterGaps(unittest.TestCase):
         self.assertEqual(len(urssaf), 1, urssaf)
         self.assertIn("3 trimestres", urssaf[0])
         self.assertIn("T1, T2, T3", urssaf[0])
-        self.assertIn("+3000.00", urssaf[0])
+        self.assertIn("+3 000,00 €", urssaf[0])
         self.assertIn("écart", urssaf[0].lower())
 
 
@@ -69,7 +70,7 @@ class MixedActivityGaps(unittest.TestCase):
         self.assertIn("3 trimestres", urssaf[0])
         self.assertIn("ventes", urssaf[0].lower())
         self.assertNotIn("T1, T1", urssaf[0])
-        self.assertIn("+300.00", urssaf[0])
+        self.assertIn("+300,00 €", urssaf[0])
 
 
 BNC = Issuer("Clara EXEMPLAIRE", "Consultante (BNC)", "")
@@ -162,6 +163,21 @@ class Duplicates(unittest.TestCase):
         res = rules.compute(docs, 2026)
         self.assertEqual(res.boxes, {"5HQ": 80.0})
         self.assertFalse(any("plusieurs relevés" in f for f in res.flags), res.flags)
+
+
+class FrenchWording(unittest.TestCase):
+    def test_amounts_and_dates_in_flags_read_like_a_french_bank_statement(self):
+        docs = bnc_dossier()
+        docs[2].bank.lines.append(BankLine("2026-08-30", "VIR SEPA AGENCE LUMEN", 1234.5))
+        res = rules.compute(docs, 2026, vl=False)
+        self.assertTrue(any("Virement du 30/08/2026 « VIR SEPA AGENCE LUMEN » (1 234,50 €)" in f for f in res.flags), res.flags)
+        self.assertFalse(any(re.search(r"\d\.\d{2} €", f) for f in res.flags + res.excluded), res.flags + res.excluded)
+
+    def test_the_report_still_sorts_french_amounts(self):
+        from pipeline import report
+        self.assertEqual(report.biggest_amount("URSSAF T1 : 2 000,00 € déclarés vs 3 000,00 € encaissés (BNC). Écart +1 000,00 €, à vérifier."), 1000.0)
+        self.assertEqual(report.biggest_amount("URSSAF : écart sur 3 trimestres (T1, T2, T3) en BNC, total -12 345,67 €. Détail : T1 -1,00 €."), 12345.67)
+        self.assertEqual(report.biggest_amount("Écart +5000.00 €, à vérifier"), 5000.0)
 
 
 if __name__ == "__main__":

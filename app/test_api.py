@@ -205,6 +205,15 @@ class Limits(Base):
         self.assertEqual(list(r.json()["result"]["boxes"]), ["5KP"])
         self.assertTrue(any(f.startswith("Vous avez indiqué") for f in r.json()["result"]["flags"]), r.json()["result"]["flags"])
 
+    def test_health_tells_the_page_whether_a_reader_is_configured(self):
+        """The page shows « seul l'exemple fonctionne » instead of letting the user wait for a 503."""
+        with mock.patch.object(index, "EXTRACTOR", "mistral"), mock.patch.dict(os.environ, {"MISTRAL_API_KEY": "", "IMPIA_LLM_URL": ""}):
+            self.assertFalse(client.get("/api/health").json()["model_ready"])
+        with mock.patch.object(index, "EXTRACTOR", "mistral"), mock.patch.dict(os.environ, {"MISTRAL_API_KEY": "test-key"}):
+            self.assertTrue(client.get("/api/health").json()["model_ready"])
+        with mock.patch.object(index, "EXTRACTOR", "baseline"):
+            self.assertTrue(client.get("/api/health").json()["model_ready"])
+
     def test_compute_refuses_an_oversized_body(self):
         fat = [{"doc_type": "other", "file": "x" * 200_000, "issuer": {}, "confidence": 1, "notes": []}] * 12
         r = client.post("/api/compute", json={"documents": fat, "activity": None, "vl": None, "year": 2026})

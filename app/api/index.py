@@ -216,8 +216,9 @@ def _read_document(data: bytes, name: str):
 def health():
     model = "baseline" if EXTRACTOR == "baseline" else os.environ.get("IMPIA_MISTRAL_MODEL", "mistral-small-latest")
     url, token = _counter_env()
-    return {"status": "ok", "extractor": EXTRACTOR, "model": model, "stores_documents": False, "counters": bool(url and token),
-            "limits": {"files": MAX_DOCS, "bytes": MAX_BYTES}}
+    ready = EXTRACTOR == "baseline" or bool(os.environ.get("MISTRAL_API_KEY") or os.environ.get("IMPIA_LLM_URL"))
+    return {"status": "ok", "extractor": EXTRACTOR, "model": model, "model_ready": ready, "stores_documents": False,
+            "counters": bool(url and token), "limits": {"files": MAX_DOCS, "bytes": MAX_BYTES}}
 
 
 @app.post("/api/extract")

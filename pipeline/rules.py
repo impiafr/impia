@@ -126,7 +126,18 @@ def _plural(n: int, word: str) -> str:
 
 
 def _eur(x: float) -> str:
+    """1234.5 -> « 1 234,50 € » (French thousands and decimal marks, as impots.gouv and the banks print them)."""
     return f"{abs(x):,.2f}".replace(",", " ").replace(".", ",") + " €"
+
+
+def _eur_signed(x: float) -> str:
+    return ("+" if x >= 0 else "-") + _eur(x)
+
+
+def _fr_date(s: str) -> str:
+    """ISO 2026-08-30 -> 30/08/2026; anything else is shown as the document wrote it."""
+    m = re.match(r"^(\d{4})-(\d{2})-(\d{2})", s or "")
+    return f"{m.group(3)}/{m.group(2)}/{m.group(1)}" if m else (s or "date non lue")
 
 
 def _dedupe_invoices(docs: list[Document]) -> tuple[list[Document], list[tuple[str, int]]]:
@@ -225,7 +236,7 @@ def _apply_urssaf_split(res: Result, recap: UrssafRecap) -> None:
         return
     if all(abs(cashed[c] - declared[c]) < 1 for c in set(cashed) | set(declared)):
         return
-    split = lambda d: " / ".join(f"{d[c]:.2f} € {CAT_LABEL[c]}" for c in cats)
+    split = lambda d: " / ".join(f"{_eur(d[c])} {CAT_LABEL[c]}" for c in cats)
     seen = f"Activité mixte : vos factures donnent {split(cashed)}, vos déclarations URSSAF {split(declared)} pour le même total. "
     by_amount = sorted(cats, key=lambda c: declared[c])
     assignment = {}
@@ -310,7 +321,7 @@ def compute(docs: list[Document], year: int, activity: str | None = None, vl: bo
                 matched_bank_ids.add(id(pl))
             in_year = [pl for pl in paid if pl.date[:4] == str(year)]
             if not in_year:
-                res.excluded.append(f"{inv.number} : encaissée le {paid[0].date}, hors {year}")
+                res.excluded.append(f"{inv.number} : encaissée le {_fr_date(paid[0].date)}, hors {year}")
                 continue
             if len(paid) > len(in_year):
                 res.flags.append(f"{inv.number} : payée en plusieurs fois, seule la part encaissée en {year} est retenue.")
@@ -323,7 +334,7 @@ def compute(docs: list[Document], year: int, activity: str | None = None, vl: bo
             line = None
             pay_date, inferred = inv.date, True
         if pay_date[:4] != str(year):
-            res.excluded.append(f"{inv.number} : encaissée le {pay_date}, hors {year}")
+            res.excluded.append(f"{inv.number} : encaissée le {_fr_date(pay_date)}, hors {year}")
             continue
         sign = -1 if inv.is_credit_note else 1
         lines = list(inv.lines) or [type("L", (), {"label": "", "amount_ht": inv.total_ht, "category": "UNKNOWN"})()]
@@ -334,7 +345,7 @@ def compute(docs: list[Document], year: int, activity: str | None = None, vl: bo
             cashed_ht = round(abs(line.amount) / (1 + inv.vat_rate / 100), 2)
             invoiced_ht = round(abs(sum(l.amount_ht for l in lines)) or abs(inv.total_ht), 2)
             if abs(cashed_ht - invoiced_ht) >= 1:
-                res.flags.append(f"{inv.number} : facture {invoiced_ht:.2f} € HT, encaissé {cashed_ht:.2f} € HT ({line.date}). Montant encaissé retenu.")
+                res.flags.append(f"{inv.number} : facture {_eur(invoiced_ht)} HT, encaissé {_eur(cashed_ht)} HT le {_fr_date(line.date)}. Montant encaissé retenu.")
                 scale = cashed_ht / invoiced_ht if invoiced_ht else 0
                 lines = [type("L", (), {"label": l.label, "amount_ht": (abs(l.amount_ht) * scale if invoiced_ht else cashed_ht), "category": l.category})() for l in lines]
         for l in lines:
@@ -362,17 +373,17 @@ def compute(docs: list[Document], year: int, activity: str | None = None, vl: bo
         if id(l) in matched_bank_ids or l.amount <= 0 or l.date[:4] != str(year):
             continue
         if NOT_TURNOVER.search(l.label):
-            res.excluded.append(f"Relevé {l.date} « {l.label} » {l.amount:.2f} € : hors chiffre d'affaires (personnel / remboursement / épargne)")
+            res.excluded.append(f"Relevé du {_fr_date(l.date)} « {l.label} » {_eur(l.amount)} : hors chiffre d'affaires (personnel / remboursement / épargne)")
             continue
         if own and any(t in re.sub(r"[^\w ]", " ", _fold(l.label)).split() for t in own):
-            res.excluded.append(f"Relevé {l.date} « {l.label} » {l.amount:.2f} € : virement à votre propre nom, considéré comme personnel. À confirmer.")
+            res.excluded.append(f"Relevé du {_fr_date(l.date)} « {l.label} » {_eur(l.amount)} : virement à votre propre nom, considéré comme personnel. À confirmer.")
             continue
         cat = default_cat if default_cat in BOXES else "BIC_SERVICES"
         if default_cat not in BOXES and not is_mixed:
             unknown_used = True
         res.receipts.append(Receipt(l.date, l.amount, cat, f"relevé {l.date} « {l.label} »"))
         if invoices:
-            res.flags.append(f"Virement du {l.date} « {l.label} » ({l.amount:.2f} €) sans facture correspondante : compté, à confirmer.")
+            res.flags.append(f"Virement du {_fr_date(l.date)} « {l.label} » ({_eur(l.amount)}) sans facture correspondante : compté, à confirmer.")
     if not invoices and have_bank:
         res.flags.append("Pas de factures : chiffre d'affaires reconstitué depuis le relevé. Vérifiez chaque ligne retenue.")
 
@@ -390,7 +401,7 @@ def compute(docs: list[Document], year: int, activity: str | None = None, vl: bo
             # receipts are not a negative receipt; nothing goes in the box and the avoirs stay as proof
             # (URSSAF, "Déterminer mon chiffre d'affaires": CA encaissé; a refund after a declaration is corrected
             # by a déclaration rectificative, not by a negative amount). Re-check with the 2027 form.
-            res.flags.append(f"Avoirs remboursés supérieurs aux encaissements ({amt:.2f} €) en {code} : aucun montant à déclarer dans cette case ; conservez les avoirs.")
+            res.flags.append(f"Avoirs remboursés supérieurs aux encaissements ({_eur(amt)}) en {code} : aucun montant à déclarer dans cette case ; conservez les avoirs.")
         elif abs(amt) >= 0.005:
             res.boxes[code] = round(amt, 2)
     if vl:
@@ -408,7 +419,7 @@ def compute(docs: list[Document], year: int, activity: str | None = None, vl: bo
         if inferred:
             for cat in set(list(totals) + list(decl_tot)):
                 if abs(totals[cat] - decl_tot[cat]) >= 1:
-                    res.flags.append(f"URSSAF : {decl_tot[cat]:.2f} € déclarés en {cat} vs {totals[cat]:.2f} € encaissés. Écart {totals[cat]-decl_tot[cat]:+.2f} €.")
+                    res.flags.append(f"URSSAF : {_eur(decl_tot[cat])} déclarés en {CAT_LABEL.get(cat, cat)} vs {_eur(totals[cat])} encaissés. Écart {_eur_signed(totals[cat] - decl_tot[cat])}.")
         else:
             cash_q = defaultdict(float)
             for r in res.receipts:
@@ -429,11 +440,11 @@ def compute(docs: list[Document], year: int, activity: str | None = None, vl: bo
                     cat_gaps = [g for g in gaps if g[1] == cat]
                     if len(cat_gaps) >= GROUP_QUARTER_GAPS_FROM:
                         total_gap = sum(g[4] for g in cat_gaps)
-                        res.flags.append(f"URSSAF : écart sur {len(cat_gaps)} trimestres ({', '.join(g[0] for g in cat_gaps)}) en {CAT_LABEL.get(cat, cat)}, total {total_gap:+.2f} €. "
-                                         f"Détail : {' · '.join(f'{g[0]} {g[4]:+.2f} €' for g in cat_gaps)}. À vérifier avant de déclarer.")
+                        res.flags.append(f"URSSAF : écart sur {len(cat_gaps)} trimestres ({', '.join(g[0] for g in cat_gaps)}) en {CAT_LABEL.get(cat, cat)}, total {_eur_signed(total_gap)}. "
+                                         f"Détail : {' · '.join(f'{g[0]} {_eur_signed(g[4])}' for g in cat_gaps)}. À vérifier avant de déclarer.")
                     else:
                         for q, _, decl, cash, diff in cat_gaps:
-                            res.flags.append(f"URSSAF {q} : {decl:.2f} € déclarés vs {cash:.2f} € encaissés ({CAT_LABEL.get(cat, cat)}). Écart {diff:+.2f} €, à vérifier avant de déclarer.")
+                            res.flags.append(f"URSSAF {q} : {_eur(decl)} déclarés vs {_eur(cash)} encaissés ({CAT_LABEL.get(cat, cat)}). Écart {_eur_signed(diff)}, à vérifier avant de déclarer.")
     else:
         res.flags.append("Aucun récapitulatif URSSAF : impossible de vérifier la cohérence avec vos déclarations trimestrielles.")
 
