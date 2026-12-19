@@ -10,7 +10,7 @@ Rule set (see impia/research/2042-c-pro-rules.md):
 """
 from __future__ import annotations
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from .schema import Document, Invoice, BankLine, UrssafRecap
 
@@ -43,11 +43,15 @@ class Result:
     receipts: list = field(default_factory=list)       # Receipt objects (the audit trail)
     excluded: list = field(default_factory=list)       # strings
     flags: list = field(default_factory=list)          # strings shown to the user
+    activity: str = ""                                 # the activity the boxes follow, as text
+    activity_source: str = ""                          # "user" (answered on the page), "documents" (read there), "unknown"
+    documents: list = field(default_factory=list)      # one dict per document given: what it was read as, whether it counted
 
     def to_dict(self):
         return {"year": self.year, "versement_liberatoire": self.versement_liberatoire,
                 "boxes": {k: round(v, 2) for k, v in self.boxes.items()},
-                "receipts": [r.__dict__ for r in self.receipts], "excluded": self.excluded, "flags": self.flags}
+                "receipts": [r.__dict__ for r in self.receipts], "excluded": self.excluded, "flags": self.flags,
+                "activity": self.activity, "activity_source": self.activity_source, "documents": self.documents}
 
 
 def quarter(date: str) -> str:
@@ -73,7 +77,6 @@ def _find_bank_lines(inv: Invoice, bank_lines: list[BankLine]) -> list[BankLine]
 
 def _majority_activity(docs: list[Document]) -> str:
     """The issuer's activity as most documents state it (a credit note or a receipt may carry a weaker string)."""
-    from collections import Counter
     c = Counter(d.issuer.activity.strip() for d in docs if d.issuer.activity and d.issuer.activity.strip())
     if not c:
         return ""
@@ -116,6 +119,74 @@ def _activity_category(activity: str) -> str:
     if "prestation" in a or "service" in a:
         return "BIC_SERVICES"
     return "UNKNOWN"
+
+
+def _plural(n: int, word: str) -> str:
+    return f"{n} {word}{'s' if n > 1 else ''}"
+
+
+def _eur(x: float) -> str:
+    return f"{abs(x):,.2f}".replace(",", " ").replace(".", ",") + " €"
+
+
+def _dedupe_invoices(docs: list[Document]) -> tuple[list[Document], list[tuple[str, int]]]:
+    """The same invoice dropped twice (two exports, a PDF and its scan) must count once. Same number, date, amount and
+    kind = same invoice; an invoice without a number is never merged with another."""
+    seen: set = set()
+    kept, dups = [], Counter()
+    for d in docs:
+        inv = d.invoice
+        num = inv.number.strip()
+        key = (_fold(num), inv.date, round(abs(inv.total_ht), 2), bool(inv.is_credit_note)) if num else None
+        if key is not None and key in seen:
+            dups[num] += 1
+            continue
+        if key is not None:
+            seen.add(key)
+        kept.append(d)
+    return kept, [(num, n + 1) for num, n in dups.items()]
+
+
+def _bank_lines(docs: list[Document]) -> tuple[list[BankLine], int]:
+    """Movements of every statement, minus balance / total lines, minus movements already seen in ANOTHER statement
+    (monthly PDFs next to the yearly export, or the same file twice). A same-day repeat inside one statement is real
+    (two identical card payments) and is kept. Only real statements feed the cash side: an extractor may hallucinate
+    a "bank" block on an invoice whose footer says "Paiement par virement…", and that must never count as a receipt."""
+    seen: dict = {}
+    out, dup = [], 0
+    for i, d in enumerate(docs):
+        if not (d.bank and d.doc_type == "bank_statement"):
+            continue
+        for l in d.bank.lines:
+            if NOT_A_MOVEMENT.search(l.label):
+                continue
+            key = (l.date, _fold(l.label).strip(), round(l.amount, 2))
+            if key in seen and seen[key] != i:
+                dup += 1
+                continue
+            seen.setdefault(key, i)
+            out.append(l)
+    return out, dup
+
+
+def _document_summary(d: Document) -> dict:
+    """What the récapitulatif says about each file: read as what, did it count. The tester sheet needs this list."""
+    name = (d.file or "").replace("\\", "/").rsplit("/", 1)[-1] or "document"
+    if d.doc_type in ("invoice", "credit_note") and d.invoice:
+        inv = d.invoice
+        kind = "Avoir" if (d.doc_type == "credit_note" or inv.is_credit_note) else "Facture"
+        detail = f"n° {inv.number.strip() or '?'} · {inv.date or 'date ?'} · {_eur(inv.total_ht)} HT"
+        used = True
+    elif d.doc_type == "bank_statement" and d.bank:
+        n = len(d.bank.lines)
+        kind, detail, used = "Relevé bancaire", _plural(n, "mouvement"), n > 0
+    elif d.urssaf:
+        kind, detail, used = "Récapitulatif URSSAF", f"{d.urssaf.year or 'année ?'} · {_plural(len(d.urssaf.quarters), 'période')}", True
+    elif d.doc_type == "expense":
+        kind, detail, used = "Achat ou dépense", "hors chiffre d'affaires", False
+    else:
+        kind, detail, used = "Non reconnu", "ni facture, ni relevé, ni récapitulatif URSSAF", False
+    return {"file": name, "kind": kind, "detail": detail, "used": used, "notes": list(d.notes), "confidence": d.confidence}
 
 
 MAX_SUBSET_RECEIPTS, MAX_SUBSET_TARGET = 200, 200_000
@@ -178,18 +249,20 @@ def _apply_urssaf_split(res: Result, recap: UrssafRecap) -> None:
 
 
 def compute(docs: list[Document], year: int, activity: str | None = None, vl: bool | None = None) -> Result:
-    """`activity` and `vl` are what the user tells us (beta: asked at the start of the call). They win
-    over what the documents suggest; documents are only the fallback."""
-    invoices = [d for d in docs if d.doc_type in ("invoice", "credit_note") and d.invoice]
-    # Only real statements feed the cash side. An extractor may hallucinate a "bank" block on an invoice
-    # (its footer says "Paiement par virement…"); that must never count as a receipt. Balance and total
-    # lines of a statement are not movements either.
-    bank_lines = [l for d in docs if d.bank and d.doc_type == "bank_statement" for l in d.bank.lines
-                  if not NOT_A_MOVEMENT.search(l.label)]
+    """`activity` and `vl` are what the user tells us. They win over what the documents suggest; when the user
+    says nothing (None), the documents decide and the récapitulatif says so. A user answer that contradicts the
+    documents is applied, and flagged."""
+    invoices, dup_invoices = _dedupe_invoices([d for d in docs if d.doc_type in ("invoice", "credit_note") and d.invoice])
+    bank_lines, dup_bank = _bank_lines(docs)
     recap = next((d.urssaf for d in docs if d.urssaf), None)
+    user_activity, doc_activity = activity, _majority_activity(docs)
     if activity is None:
-        activity = _majority_activity(docs)
+        activity = doc_activity
+    activity_source = "user" if user_activity is not None else ("documents" if doc_activity else "unknown")
     default_cat = _activity_category(activity)
+    is_mixed = _activity_is_mixed(activity)
+    if activity_source == "documents" and default_cat not in BOXES and not is_mixed:
+        activity_source = "unknown"           # the documents name an activity the rules cannot place
     if recap and default_cat in BOXES:
         # same principle as for invoice lines: one activity, one category, whatever the recap's wording
         for q in recap.quarters:
@@ -200,9 +273,26 @@ def compute(docs: list[Document], year: int, activity: str | None = None, vl: bo
         vl_known = recap is not None and recap.versement_liberatoire is not None
     else:
         vl_known = True
-    res = Result(year=year, versement_liberatoire=vl)
+    res = Result(year=year, versement_liberatoire=vl, activity=activity, activity_source=activity_source)
+    res.documents = [_document_summary(d) for d in docs]
     if not vl_known:
         res.flags.append("Option versement libératoire inconnue : supposée NON. Vérifiez sur votre récapitulatif URSSAF.")
+    unused = [s for s in res.documents if not s["used"]]
+    if unused:
+        res.flags.append(f"{_plural(len(unused), 'document')} non pris en compte : "
+                         + ", ".join(f"{s['file']} ({s['kind'].lower()})" for s in unused[:6]) + ("…" if len(unused) > 6 else "")
+                         + ". Si c'est une facture, un relevé ou un récapitulatif URSSAF, le fichier n'a pas été lu correctement : à vérifier.")
+    for num, n in dup_invoices:
+        res.flags.append(f"{num} : déposée {n} fois, comptée une fois.")
+    if dup_bank:
+        res.flags.append(f"{_plural(dup_bank, 'mouvement')} présent{'s' if dup_bank > 1 else ''} dans plusieurs relevés "
+                         f"(périodes qui se recouvrent) : compté{'s' if dup_bank > 1 else ''} une fois.")
+    if user_activity is not None and doc_activity:
+        doc_cat = _activity_category(doc_activity)
+        if doc_cat in BOXES and not is_mixed and doc_cat != default_cat:
+            res.flags.append(f"Vous avez indiqué « {activity} » ; vos documents mentionnent « {doc_activity} » ({CAT_LABEL[doc_cat]}). "
+                             "Les cases suivent votre réponse : vérifiez-la avant de déclarer.")
+    unknown_used = False
 
     have_bank = bool(bank_lines)
     matched_bank_ids = set()
@@ -253,7 +343,10 @@ def compute(docs: list[Document], year: int, activity: str | None = None, vl: bo
             cat = default_cat if default_cat in BOXES else (l.category if l.category in BOXES else default_cat)
             if cat not in BOXES:
                 cat = "BIC_SERVICES"
-                res.flags.append(f"{inv.number} : catégorie inconnue, classée en prestations de services. À confirmer.")
+                if is_mixed:
+                    res.flags.append(f"{inv.number} : catégorie inconnue, classée en prestations de services. À confirmer.")
+                else:
+                    unknown_used = True          # one sentence for the whole dossier, below, not one per invoice
             amt = abs(l.amount_ht) * sign
             res.receipts.append(Receipt(pay_date, amt, cat,
                                         f"{'avoir' if sign < 0 else 'facture'} {inv.number} · {'date facture' if inferred else 'virement ' + pay_date}",
@@ -275,6 +368,8 @@ def compute(docs: list[Document], year: int, activity: str | None = None, vl: bo
             res.excluded.append(f"Relevé {l.date} « {l.label} » {l.amount:.2f} € : virement à votre propre nom, considéré comme personnel. À confirmer.")
             continue
         cat = default_cat if default_cat in BOXES else "BIC_SERVICES"
+        if default_cat not in BOXES and not is_mixed:
+            unknown_used = True
         res.receipts.append(Receipt(l.date, l.amount, cat, f"relevé {l.date} « {l.label} »"))
         if invoices:
             res.flags.append(f"Virement du {l.date} « {l.label} » ({l.amount:.2f} €) sans facture correspondante : compté, à confirmer.")
@@ -342,5 +437,8 @@ def compute(docs: list[Document], year: int, activity: str | None = None, vl: bo
     else:
         res.flags.append("Aucun récapitulatif URSSAF : impossible de vérifier la cohérence avec vos déclarations trimestrielles.")
 
+    if unknown_used:
+        res.flags.insert(0, "Activité non précisée et non lisible dans vos documents : montants classés en prestations de services "
+                            "(5KP, ou 5TB avec versement libératoire). Indiquez votre activité en haut de la page si ce n'est pas la bonne.")
     res.flags.append("Case 5HY : ne rien y inscrire (réservée aux revenus non soumis aux cotisations).")
     return res

@@ -189,6 +189,22 @@ class Limits(Base):
                 last = client.get("/api/health", headers={"X-Forwarded-For": f"10.0.0.{i}"})
         self.assertEqual(last.status_code, 200)
 
+    def test_activity_left_to_the_documents_follows_the_issuer(self):
+        """The page sends null (or "auto") when the user does not answer: case 08's issuer is a consultant (BNC)."""
+        docs = case_08_documents()
+        for act in (None, "auto"):
+            r = client.post("/api/compute", json={"documents": docs, "activity": act, "vl": False, "year": 2026})
+            self.assertEqual(r.status_code, 200, r.text)
+            self.assertEqual(list(r.json()["result"]["boxes"]), ["5HQ"], act)
+            self.assertEqual(r.json()["result"]["activity_source"], "documents")
+            self.assertIn("lue dans vos documents", r.json()["html"])
+            self.assertIn("Documents lus (", r.json()["html"])
+
+    def test_an_answer_against_the_documents_is_applied_and_flagged(self):
+        r = client.post("/api/compute", json={"documents": case_08_documents(), "activity": "prestations", "vl": False, "year": 2026})
+        self.assertEqual(list(r.json()["result"]["boxes"]), ["5KP"])
+        self.assertTrue(any(f.startswith("Vous avez indiqué") for f in r.json()["result"]["flags"]), r.json()["result"]["flags"])
+
     def test_compute_refuses_an_oversized_body(self):
         fat = [{"doc_type": "other", "file": "x" * 200_000, "issuer": {}, "confidence": 1, "notes": []}] * 12
         r = client.post("/api/compute", json={"documents": fat, "activity": None, "vl": None, "year": 2026})

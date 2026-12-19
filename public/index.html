@@ -100,7 +100,7 @@
 <nav class="nav"><a href="https://impia.fr" class="logo"><i>i</i>mpia</a></nav>
 
 <header class="hero"><div class="sky" aria-hidden="true"></div>
-  <span class="tag">Revenus 2026 · déclaration 2027 · en développement</span>
+  <span class="tag" id="tag">Revenus 2026 · déclaration 2027 · en développement</span>
   <h1>Vérifiez votre 2042-C-PRO <em>à partir de vos documents.</em></h1>
   <p class="lead">Déposez vos factures, relevés bancaires et récapitulatifs URSSAF de l'année. Chaque document est lu, puis oublié : rien n'est enregistré sur nos serveurs.</p>
 </header>
@@ -123,12 +123,20 @@
     <div class="q">
       <div><span class="l">Votre activité</span>
         <div class="seg" id="act" role="group" aria-label="Activité">
-          <button type="button" data-v="prestations" aria-pressed="true">Prestations (BIC)</button>
+          <button type="button" data-v="auto" aria-pressed="true">D'après mes documents</button>
+          <button type="button" data-v="prestations" aria-pressed="false">Prestations (BIC)</button>
           <button type="button" data-v="ventes" aria-pressed="false">Ventes</button>
           <button type="button" data-v="bnc" aria-pressed="false">Libérale (BNC)</button>
           <button type="button" data-v="mixte" aria-pressed="false">Mixte</button>
         </div>
-        <p class="hint">Telle qu'elle apparaît sur votre espace URSSAF. « Mixte » = ventes et prestations.</p>
+        <p class="hint">Impia lit l'activité sur vos factures et documents URSSAF, et l'indique dans le récapitulatif. Choisissez-la si vous la connaissez (telle qu'elle apparaît sur votre espace URSSAF ; « Mixte » = ventes et prestations).</p>
+      </div>
+      <div><span class="l">Année des revenus</span>
+        <div class="seg" id="year" role="group" aria-label="Année des revenus">
+          <button type="button" data-v="2026" aria-pressed="true">2026</button>
+          <button type="button" data-v="2025" aria-pressed="false">2025</button>
+        </div>
+        <p class="hint">2026 pour la déclaration du printemps 2027. Choisissez 2025 pour comparer avec ce que vous avez déjà déclaré.</p>
       </div>
       <div><span class="l">Versement libératoire de l'impôt sur le revenu</span>
         <div class="seg" id="vl" role="group" aria-label="Versement libératoire">

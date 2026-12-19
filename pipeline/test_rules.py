@@ -72,5 +72,97 @@ class MixedActivityGaps(unittest.TestCase):
         self.assertIn("+300.00", urssaf[0])
 
 
+BNC = Issuer("Clara EXEMPLAIRE", "Consultante (BNC)", "")
+
+
+def bnc_dossier():
+    inv = lambda n, d, a: invoice(n, d, "PME", a, category="BNC", issuer=BNC)
+    return [inv("K-1", "2026-01-20", 2000.0), inv("K-2", "2026-04-22", 1500.0),
+            Document("b", "bank_statement", BNC, bank=BankStatement(2026, [
+                BankLine("2026-02-05", "VIR PME K-1", 2000.0), BankLine("2026-05-02", "VIR PME K-2", 1500.0)]))]
+
+
+class ActivityFromDocuments(unittest.TestCase):
+    def test_no_answer_means_the_documents_decide_and_the_result_says_so(self):
+        res = rules.compute(bnc_dossier(), 2026)
+        self.assertEqual(res.boxes, {"5HQ": 3500.0})
+        self.assertEqual((res.activity, res.activity_source), ("Consultante (BNC)", "documents"))
+        self.assertFalse(any(f.startswith("Activité non précisée") for f in res.flags), res.flags)
+
+    def test_an_answer_that_contradicts_the_documents_is_applied_and_flagged(self):
+        res = rules.compute(bnc_dossier(), 2026, activity="Prestations de services (BIC prestations)")
+        self.assertEqual(res.boxes, {"5KP": 3500.0}, "the user's answer wins")
+        self.assertEqual(res.activity_source, "user")
+        warn = [f for f in res.flags if f.startswith("Vous avez indiqué")]
+        self.assertEqual(len(warn), 1, res.flags)
+        self.assertIn("Consultante (BNC)", warn[0])
+
+    def test_an_answer_that_agrees_with_the_documents_raises_no_flag(self):
+        res = rules.compute(bnc_dossier(), 2026, activity="Activité libérale (BNC)")
+        self.assertFalse(any(f.startswith("Vous avez indiqué") for f in res.flags), res.flags)
+
+    def test_unknown_everywhere_gives_5kp_and_one_sentence_not_one_per_invoice(self):
+        blank = Issuer("Sam EXEMPLE", "", "")
+        docs = [invoice("A-1", "2026-02-01", "Client", 100.0, category="UNKNOWN", issuer=blank),
+                invoice("A-2", "2026-03-01", "Client", 200.0, category="UNKNOWN", issuer=blank)]
+        res = rules.compute(docs, 2026)
+        self.assertEqual(res.boxes, {"5KP": 300.0})
+        self.assertEqual(res.activity_source, "unknown")
+        self.assertEqual(sum(1 for f in res.flags if f.startswith("Activité non précisée")), 1, res.flags)
+        self.assertFalse(any("catégorie inconnue" in f for f in res.flags), res.flags)
+
+
+class DocumentAccounting(unittest.TestCase):
+    def test_every_file_is_listed_and_unrecognised_ones_are_flagged(self):
+        docs = bnc_dossier() + [Document("devis_2026.pdf", "other", BNC), Document("ticket_fnac.pdf", "expense", BNC),
+                                Document("C:/Users/x/urssaf.pdf", "urssaf_recap", BNC, urssaf=UrssafRecap(2026, False, [UrssafQuarter("T1", "BNC", 2000.0), UrssafQuarter("T2", "BNC", 1500.0)]))]
+        res = rules.compute(docs, 2026)
+        self.assertEqual([d["file"] for d in res.documents], ["K-1", "K-2", "b", "devis_2026.pdf", "ticket_fnac.pdf", "urssaf.pdf"])
+        self.assertEqual([d["used"] for d in res.documents], [True, True, True, False, False, True])
+        self.assertEqual(res.documents[0]["kind"], "Facture"); self.assertIn("2 000,00 € HT", res.documents[0]["detail"])
+        self.assertEqual(res.documents[2]["detail"], "2 mouvements")
+        flag = [f for f in res.flags if "non pris en compte" in f]
+        self.assertEqual(len(flag), 1, res.flags)
+        self.assertIn("devis_2026.pdf (non reconnu)", flag[0]); self.assertIn("ticket_fnac.pdf (achat ou dépense)", flag[0])
+        self.assertEqual(res.boxes, {"5HQ": 3500.0}, "unrecognised files change nothing in the boxes")
+
+    def test_document_notes_and_confidence_travel_to_the_result(self):
+        docs = bnc_dossier()
+        docs[0].notes.append("Document lu par OCR (scan ou photo) : vérifiez chaque montant avec l'original.")
+        docs[0].confidence = 0.4
+        res = rules.compute(docs, 2026)
+        self.assertEqual(res.documents[0]["confidence"], 0.4)
+        self.assertIn("OCR", res.documents[0]["notes"][0])
+
+
+class Duplicates(unittest.TestCase):
+    def test_the_same_invoice_twice_counts_once(self):
+        docs = bnc_dossier()
+        docs.append(invoice("K-1", "2026-01-20", "PME", 2000.0, category="BNC", issuer=BNC))     # the PDF and its scan
+        res = rules.compute(docs, 2026)
+        self.assertEqual(res.boxes, {"5HQ": 3500.0})
+        self.assertTrue(any(f == "K-1 : déposée 2 fois, comptée une fois." for f in res.flags), res.flags)
+
+    def test_two_invoices_with_the_same_number_but_different_amounts_both_count(self):
+        docs = bnc_dossier()
+        docs.append(invoice("K-1", "2026-01-20", "PME", 999.0, category="BNC", issuer=BNC))
+        res = rules.compute(docs, 2026)
+        self.assertFalse(any("déposée" in f for f in res.flags), res.flags)
+
+    def test_overlapping_statements_count_each_movement_once(self):
+        docs = bnc_dossier()
+        docs.append(Document("janvier.pdf", "bank_statement", BNC, bank=BankStatement(2026, [BankLine("2026-02-05", "VIR PME K-1", 2000.0)])))
+        res = rules.compute(docs, 2026)
+        self.assertEqual(res.boxes, {"5HQ": 3500.0})
+        self.assertTrue(any(f.startswith("1 mouvement présent dans plusieurs relevés") for f in res.flags), res.flags)
+
+    def test_a_same_day_repeat_inside_one_statement_is_real(self):
+        docs = [Document("b", "bank_statement", BNC, bank=BankStatement(2026, [
+            BankLine("2026-03-03", "CB SUMUP CLIENT", 40.0), BankLine("2026-03-03", "CB SUMUP CLIENT", 40.0)]))]
+        res = rules.compute(docs, 2026)
+        self.assertEqual(res.boxes, {"5HQ": 80.0})
+        self.assertFalse(any("plusieurs relevés" in f for f in res.flags), res.flags)
+
+
 if __name__ == "__main__":
     unittest.main()

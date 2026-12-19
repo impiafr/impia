@@ -1,5 +1,5 @@
 (function(){
-  var MAX=20, MAXB=4*1024*1024, state={files:[],act:'prestations',vl:'non',docs:[]};
+  var MAX=20, MAXB=4*1024*1024, state={files:[],act:'auto',vl:'non',year:'2026',docs:[]};
   var $=function(id){return document.getElementById(id)};
   var drop=$('drop'),input=$('file'),list=$('files'),go=$('go'),msg=$('msg'),count=$('count'),recap=$('recap'),frame=$('frame');
 
@@ -38,9 +38,10 @@
   ['dragleave','drop'].forEach(function(ev){drop.addEventListener(ev,function(e){e.preventDefault();drop.classList.remove('over')})});
   drop.addEventListener('drop',function(e){add(e.dataTransfer.files)});
 
+  function tag(){var y=+state.year;$('tag').textContent='Revenus '+y+' · déclaration '+(y+1)+' · en développement';}
   function seg(id,key){var s=$(id);s.querySelectorAll('button').forEach(function(b){b.addEventListener('click',function(){
-    s.querySelectorAll('button').forEach(function(x){x.setAttribute('aria-pressed',x===b)});state[key]=b.dataset.v;})});}
-  seg('act','act');seg('vl','vl');
+    s.querySelectorAll('button').forEach(function(x){x.setAttribute('aria-pressed',x===b)});state[key]=b.dataset.v;if(key==='year')tag();})});}
+  seg('act','act');seg('vl','vl');seg('year','year');
 
   var run=0, ctl=null;
   function reason(r,j){   // one French line for any failed response, JSON or not (Vercel's own 413/504 are not JSON)
@@ -76,12 +77,13 @@
     if(!state.docs.length){say('Aucun document n’a pu être lu.','err');go.disabled=false;return;}
     say('Calcul des cases…','info');
     var res=await call('/api/compute',{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({documents:state.docs,activity:state.act,vl:state.vl==='oui'?true:state.vl==='non'?false:null,year:2026})},60000);
+      body:JSON.stringify({documents:state.docs,activity:state.act==='auto'?null:state.act,vl:state.vl==='oui'?true:state.vl==='non'?false:null,year:+state.year})},60000);
     if(my!==run)return;
     if(!res.ok){say('Calcul impossible : '+res.error+'.','err');go.disabled=false;return;}
     frame.srcdoc=res.json.html;recap.style.display='block';
-    var boxes=Object.keys((res.json.result||{}).boxes||{});
-    if(!boxes.length)say('Aucun encaissement de 2026 retenu dans ces documents : vérifiez l’année des pièces. Le récapitulatif liste ce qui a été écarté.','err');
+    var result=res.json.result||{},boxes=Object.keys(result.boxes||{}),used=(result.documents||[]).filter(function(d){return d.used}).length;
+    if(!boxes.length&&!used)say('Aucun document reconnu comme facture, relevé ou récapitulatif URSSAF : le récapitulatif dit comment chaque fichier a été lu.','err');
+    else if(!boxes.length)say('Aucun encaissement de '+state.year+' retenu dans ces documents : vérifiez l’année choisie et celle des pièces. Le récapitulatif liste ce qui a été écarté.','err');
     else say(failed?failed+' document'+(failed>1?'s':'')+' non lu'+(failed>1?'s':'')+' : le récapitulatif est calculé sans.':'','info');
     recap.scrollIntoView({behavior:'smooth',block:'start'});
     go.disabled=false;
@@ -105,7 +107,7 @@
   $('print').addEventListener('click',function(){frame.contentWindow.focus();frame.contentWindow.print();});
   $('clear').addEventListener('click',function(){
     run++;if(ctl)ctl.abort();   // an analysis in flight is cancelled, its late answers are ignored
-    state.files=[];state.docs=[];state.act='prestations';state.vl='non';pick('act','prestations');pick('vl','non');
+    state.files=[];state.docs=[];state.act='auto';state.vl='non';state.year='2026';pick('act','auto');pick('vl','non');pick('year','2026');tag();
     input.value='';frame.srcdoc='';recap.style.display='none';say('');render();
   });
   render();

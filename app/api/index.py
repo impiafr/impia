@@ -52,6 +52,7 @@ ACTIVITY_TEXT = {   # what the form sends -> what rules._activity_category under
     "prestations": "Prestations de services (BIC prestations)",
     "bnc": "Activité libérale (BNC)",
     "mixte": "Ventes + prestations de services (activité mixte)",
+    "auto": None,                                    # "d'après mes documents": the rules read the activity on the documents
 }
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https://impia.fr; font-src 'self'; "
        "connect-src 'self'; frame-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")

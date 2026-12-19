@@ -1,7 +1,7 @@
 {
  "title": "Exemple : consultante en activité libérale (micro-BNC), revenus 2026",
- "note": "Dossier fictif généré pour la démonstration. Les factures, le relevé et le récapitulatif URSSAF sont inventés ; l'écart URSSAF du 3e trimestre est volontaire.",
- "activity": "bnc",
+ "note": "Dossier fictif généré pour la démonstration. Les factures, le relevé et le récapitulatif URSSAF sont inventés ; l'écart URSSAF du 3e trimestre est volontaire. Activité non indiquée : le moteur la lit sur les documents (consultante, BNC).",
+ "activity": null,
  "vl": false,
  "year": 2026,
  "documents": [

@@ -52,6 +52,8 @@ td.n{font-family:var(--mono);text-align:right;white-space:nowrap}
 td.empty-row{color:var(--muted);text-align:center;padding:18px}
 tr:last-child td{border-bottom:0}
 .neg{color:var(--amber)}
+.c-kind{width:230px}.docs td small{display:block;color:var(--muted);font-size:12.5px;margin-top:2px}
+tr.unused td{color:var(--amber)}.docs td.rem{font-size:13px;color:var(--ink-2)}
 ul.excl{list-style:none;display:grid;gap:6px;font-size:13.5px;color:var(--muted)}
 ul.excl li{padding:8px 12px;border:1px dashed var(--line-2);border-radius:10px;overflow-wrap:anywhere}
 .excl-more{margin-top:8px}.excl-more summary{cursor:pointer;font-size:13.5px;color:var(--violet-ink);margin-bottom:8px}
@@ -94,7 +96,8 @@ def box_block(code: str, value: float, receipts: list[dict]) -> str:
 def is_warning(flag: str) -> bool:
     """Amber (something to check) vs grey (information). Flags are the French sentences rules.py writes."""
     f = flag.lower()
-    return ("urssaf" in f and "écart" in f) or "à confirmer" in f or "classée" in f or "avoirs" in f
+    return (("urssaf" in f and "écart" in f) or "à confirmer" in f or "classée" in f or "avoirs" in f or "à vérifier" in f
+            or f.startswith("activité non précisée") or f.startswith("vous avez indiqué"))
 
 
 def biggest_amount(flag: str) -> float:
@@ -119,6 +122,22 @@ def receipt_row(r: dict) -> str:
             f'<td>{e(CAT_FR.get(r["category"], "à classer"))}</td><td class="n{" neg" if r["amount_ht"] < 0 else ""}">{fr_amount(r["amount_ht"])}</td></tr>')
 
 
+def documents_section(documents: list[dict]) -> str:
+    """One row per file given: read as what, did it count, what the reader noted (OCR, pages skipped, doubts)."""
+    if not documents:
+        return ""
+    e = html.escape
+    rows = []
+    for s in documents:
+        marks = ([] if s.get("used") else ["non pris en compte"]) + (["lecture incertaine"] if (s.get("confidence") if s.get("confidence") is not None else 1) < 0.6 else [])
+        notes = " ".join(n for n in (s.get("notes") or []) if n)
+        remark = " · ".join(marks) + (" — " if marks and notes else "") + notes
+        rows.append(f'<tr{"" if s.get("used") else " class=\"unused\""}><td class="src">{e(s.get("file") or "document")}</td>'
+                    f'<td>{e(s.get("kind") or "")}<small>{e(s.get("detail") or "")}</small></td><td class="rem src">{e(remark)}</td></tr>')
+    return (f'<h2>Documents lus ({len(documents)})</h2><div class="tbl"><table class="docs"><colgroup><col><col class="c-kind"><col></colgroup>'
+            f'<thead><tr><th>Fichier</th><th>Lu comme</th><th>Remarques</th></tr></thead><tbody>{"".join(rows)}</tbody></table></div>')
+
+
 def excluded_section(excluded: list[str]) -> str:
     if not excluded:
         return ""
@@ -141,6 +160,15 @@ def render(result: dict, title: str = "Récapitulatif 2042-C-PRO", generated: st
     vl = result.get("versement_liberatoire")
     generated = generated or date.today().strftime("%d/%m/%Y")
     e = html.escape
+    activity, src = result.get("activity") or "", result.get("activity_source") or ""
+    if src == "user" and activity:
+        activity_txt = f" Activité : <strong>{e(activity)}</strong> (votre réponse)."
+    elif src == "documents" and activity:
+        activity_txt = f" Activité : <strong>{e(activity)}</strong> (lue dans vos documents)."
+    elif src == "unknown":
+        activity_txt = " Activité : <strong>non précisée</strong> (ni indiquée, ni lisible dans vos documents)."
+    else:
+        activity_txt = ""
     if not year:
         flags.append("Année des revenus non déterminée : vérifiez que les documents concernent bien la même année.")
 
@@ -166,11 +194,12 @@ def render(result: dict, title: str = "Récapitulatif 2042-C-PRO", generated: st
 <title>{e(title)} · {year_txt}</title><style>{CSS}</style></head><body><div class="wrap">
 <header><span class="brand">imp<i>i</i>a</span><span class="meta">Revenus {year_txt} · déclaration {year + 1 if year else "—"} · généré le {e(generated)}</span></header>
 <h1>Votre 2042-C-PRO, case par case.</h1>
-<p class="sub">Montants calculés à partir de vos documents : chiffre d'affaires <strong>encaissé</strong> entre le 1er janvier et le 31 décembre {year_txt}, hors TVA, avant abattement. Versement libératoire : <strong>{"oui" if vl else ("non" if vl is False else "non renseigné")}</strong>. Vous vérifiez, puis vous reportez vous-même ces montants sur impots.gouv.fr.</p>
+<p class="sub">Montants calculés à partir de vos documents : chiffre d'affaires <strong>encaissé</strong> entre le 1er janvier et le 31 décembre {year_txt}, hors TVA, avant abattement.{activity_txt} Versement libératoire : <strong>{"oui" if vl else ("non" if vl is False else "non renseigné")}</strong>. Vous vérifiez, puis vous reportez vous-même ces montants sur impots.gouv.fr.</p>
 <h2>Cases à remplir</h2>{box_html}
 <h2>Points à vérifier avant de déclarer</h2>{flags_html or '<div class="empty">Rien à signaler.</div>'}
 <h2>D'où viennent les montants</h2>
 <div class="tbl"><table><colgroup><col class="c-date"><col><col class="c-cat"><col class="c-amt"></colgroup><thead><tr><th>Encaissé le</th><th>Source</th><th>Catégorie</th><th style="text-align:right">Montant HT</th></tr></thead><tbody>{rows}</tbody></table></div>
+{documents_section(result.get("documents") or [])}
 {excl_html}
 <footer>IMPIA ne constitue pas un conseil fiscal. Ce récapitulatif est une aide à la vérification : vous restez responsable de votre déclaration. En cas de doute sur votre situation, adressez-vous à votre service des impôts ou à un expert-comptable. Documents analysés puis supprimés ; aucune donnée n'est revendue.</footer>
 </div></body></html>"""

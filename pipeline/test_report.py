@@ -104,5 +104,33 @@ class FlagOrder(unittest.TestCase):
         self.assertLess(first_warn, html.index('class="flag info"'))
 
 
+class ActivityLine(unittest.TestCase):
+    def test_where_the_activity_came_from_is_printed(self):
+        self.assertIn("Activité : <strong>Consultante (BNC)</strong> (lue dans vos documents).", page(activity="Consultante (BNC)", activity_source="documents"))
+        self.assertIn("Activité : <strong>Activité libérale (BNC)</strong> (votre réponse).", page(activity="Activité libérale (BNC)", activity_source="user"))
+        self.assertIn("Activité : <strong>non précisée</strong>", page(activity="", activity_source="unknown"))
+        self.assertNotIn("Activité :", page())
+
+    def test_activity_flags_are_amber(self):
+        html = page(flags=["Vous avez indiqué « X » ; vos documents mentionnent « Y » (BNC). Les cases suivent votre réponse : vérifiez-la avant de déclarer.",
+                           "Activité non précisée et non lisible dans vos documents : montants classés en prestations de services. Indiquez votre activité en haut de la page si ce n'est pas la bonne."])
+        self.assertEqual(html.count('class="flag warn"'), 2)
+
+
+class DocumentsRead(unittest.TestCase):
+    def test_each_file_has_a_row_and_unused_ones_are_marked(self):
+        docs = [{"file": "facture_K-1.pdf", "kind": "Facture", "detail": "n° K-1 · 2026-01-20 · 2 000,00 € HT", "used": True, "notes": [], "confidence": 0.9},
+                {"file": "devis.pdf", "kind": "Non reconnu", "detail": "ni facture, ni relevé, ni récapitulatif URSSAF", "used": False, "notes": [], "confidence": 0.9},
+                {"file": "scan.pdf", "kind": "Facture", "detail": "n° S-2 · 2026-03-01 · 150,00 € HT", "used": True,
+                 "notes": ["Document lu par OCR (scan ou photo) : vérifiez chaque montant avec l'original."], "confidence": 0.4}]
+        html = page(documents=docs)
+        self.assertIn("Documents lus (3)", html)
+        self.assertIn("facture_K-1.pdf", html)
+        self.assertIn('<tr class="unused"><td class="src">devis.pdf</td>', html)
+        self.assertIn("non pris en compte", html)
+        self.assertIn("lecture incertaine — Document lu par OCR", html)
+        self.assertNotIn("Documents lus", page())
+
+
 if __name__ == "__main__":
     unittest.main()
