@@ -151,3 +151,92 @@ class DiscountLines(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PlatformPayouts(unittest.TestCase):
+    """Stripe, PayPal, Malt… pay out net of their commission; the turnover to declare is the gross amount
+    (URSSAF, « Déterminer mon chiffre d'affaires » : la commission de plateforme n'est pas déductible)."""
+
+    def test_a_payout_naming_the_invoice_keeps_the_invoiced_amount_and_says_why(self):
+        docs = [inv("F-7", "2026-03-01", "Studio Nord", 1000.0),
+                bank(("2026-03-08", "VIR STRIPE PAYOUT F-7", 984.75))]
+        res = rules.compute(docs, 2026, vl=False)
+        self.assertEqual(res.boxes, {"5HQ": 1000.0})
+        told = [f for f in res.flags if "F-7" in f and "commission" in f]
+        self.assertEqual(len(told), 1, res.flags)
+        self.assertIn("15,25 €", told[0])
+        self.assertFalse(any("Montant encaissé retenu" in f for f in res.flags), res.flags)
+
+    def test_a_malt_payout_at_ten_percent_is_still_a_commission(self):
+        docs = [inv("M-3", "2026-05-02", "Client via Malt", 2000.0), bank(("2026-06-01", "VIR SEPA MALT M-3", 1800.0))]
+        self.assertEqual(rules.compute(docs, 2026, vl=False).boxes, {"5HQ": 2000.0})
+
+    def test_a_platform_payout_far_below_the_invoice_is_a_partial_payment_not_a_commission(self):
+        docs = [inv("F-8", "2026-03-01", "Studio Nord", 1000.0), bank(("2026-03-08", "STRIPE F-8", 500.0))]
+        res = rules.compute(docs, 2026, vl=False)
+        self.assertEqual(res.boxes, {"5HQ": 500.0})
+        self.assertTrue(any("Montant encaissé retenu" in f for f in res.flags), res.flags)
+
+    def test_an_ordinary_transfer_short_of_the_invoice_is_not_treated_as_a_commission(self):
+        docs = [inv("F-9", "2026-03-01", "Studio Nord", 1000.0), bank(("2026-03-08", "VIR STUDIO NORD F-9", 985.0))]
+        self.assertEqual(rules.compute(docs, 2026, vl=False).boxes, {"5HQ": 985.0})
+
+    def test_vat_is_removed_before_the_commission_is_measured(self):
+        d = inv("F-10", "2026-03-01", "Studio Nord", 1000.0, ttc=1200.0)
+        d.invoice.vat_rate = 20.0
+        res = rules.compute([d, bank(("2026-03-08", "PAYPAL F-10", 1164.85))], 2026, vl=False)
+        self.assertEqual(res.boxes, {"5HQ": 1000.0})
+
+    def test_a_payout_without_a_number_is_paired_only_when_one_invoice_and_one_payout_fit(self):
+        docs = [inv("F-11", "2026-03-01", "Studio Nord", 1000.0), bank(("2026-03-08", "STRIPE PAYMENTS UK", 985.0))]
+        res = rules.compute(docs, 2026, vl=False)
+        self.assertEqual(res.boxes, {"5HQ": 1000.0})
+        self.assertTrue(any("F-11" in f and "à confirmer" in f.lower() for f in res.flags), res.flags)
+        self.assertFalse(res.excluded, res.excluded)
+
+    def test_two_invoices_that_could_fit_one_payout_are_not_guessed(self):
+        docs = [inv("F-12", "2026-03-01", "Studio Nord", 1000.0), inv("F-13", "2026-03-02", "Atelier Sud", 1010.0),
+                bank(("2026-03-08", "STRIPE PAYMENTS UK", 985.0))]
+        res = rules.compute(docs, 2026, vl=False)
+        self.assertEqual(res.boxes, {"5HQ": 985.0}, "the payout counts as cashed, no invoice is attached to it")
+        self.assertEqual(len([f for f in res.flags if "net de commission" in f]), 1, res.flags)
+
+    def test_payouts_without_invoices_are_counted_and_told_once_that_they_are_net(self):
+        docs = [bank(("2026-02-03", "STRIPE", 480.0), ("2026-03-03", "PAYPAL EUROPE", 290.0), ("2026-03-09", "VIR DUPONT SARL", 100.0))]
+        res = rules.compute(docs, 2026, activity="Consultante (BNC)", vl=False)
+        self.assertEqual(res.boxes, {"5HQ": 870.0})
+        told = [f for f in res.flags if "net de commission" in f]
+        self.assertEqual(len(told), 1, res.flags)
+        self.assertIn("2 versements", told[0])
+        self.assertIn("770,00 €", told[0])
+
+    def test_a_platform_refund_stays_out(self):
+        docs = [bank(("2026-02-03", "PAYPAL REMBOURSEMENT ACHAT", 40.0))]
+        self.assertEqual(rules.compute(docs, 2026, activity="Consultante (BNC)", vl=False).boxes, {})
+
+
+class ShortNumericInvoiceNumbers(unittest.TestCase):
+    """An invoice numbered « 12 » must not be paid by any label that happens to contain 12."""
+
+    def test_a_day_or_a_street_number_in_the_label_is_not_the_invoice(self):
+        docs = [inv("12", "2026-03-01", "Agence Lumen", 300.0),
+                bank(("2026-03-12", "CB 12/03 BOULANGERIE", 8.0), ("2026-04-02", "VIR M MARTIN 12 RUE DES LILAS", 450.0))]
+        res = rules.compute(docs, 2026, vl=False)
+        self.assertTrue(any(e.startswith("12 (") and "aucun encaissement trouvé" in e for e in res.excluded), res.excluded)
+        self.assertFalse(any(r.source.startswith("facture 12") for r in res.receipts), [r.source for r in res.receipts])
+
+    def test_the_number_after_an_invoice_word_matches(self):
+        for label in ("VIR LUMEN FACTURE 12", "VIR LUMEN FACT. 12", "VIR LUMEN FAC N°12", "VIR LUMEN REF 12", "VIR LUMEN F12"):
+            docs = [inv("12", "2026-03-01", "Agence Lumen", 300.0), bank(("2026-03-20", label, 280.0))]
+            res = rules.compute(docs, 2026, vl=False)
+            self.assertEqual(res.boxes, {"5HQ": 280.0}, label)
+            self.assertTrue(any(r.source.startswith("facture 12") for r in res.receipts), label)
+
+    def test_the_bare_number_matches_when_the_amount_is_the_invoice_amount(self):
+        docs = [inv("12", "2026-03-01", "Agence Lumen", 300.0), bank(("2026-03-20", "VIR SEPA 12", 300.0))]
+        res = rules.compute(docs, 2026, vl=False)
+        self.assertTrue(any(r.source.startswith("facture 12") for r in res.receipts))
+
+    def test_long_numeric_numbers_keep_matching_bare(self):
+        docs = [inv("2026014", "2026-03-01", "Agence Lumen", 300.0), bank(("2026-03-20", "VIR LUMEN 2026014", 250.0))]
+        self.assertEqual(rules.compute(docs, 2026, vl=False).boxes, {"5HQ": 250.0})
