@@ -62,12 +62,70 @@ Règles :
 """
 
 
-_AMOUNT = re.compile(r"(-?)(\d{1,3}(?:[   ]\d{3})*|\d+),(\d{2})\s*€")
+_NBSP = "\u00a0\u202f"          # the two non-breaking spaces French typography puts inside an amount
+_SEP = " " + _NBSP + ".,'’"
+_AMOUNT = re.compile(
+    r"(?<![\w.,/\-−])"                                                  # not the tail of a reference, a date or a longer number
+    r"(?P<pre>(?:€|EUR)[ " + _NBSP + r"]?)?"
+    r"(?P<sign>[-−])?"
+    r"(?P<num>\d{1,3}(?:[" + _SEP + r"]\d{3})+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?)"
+    r"(?![.,]?\d)(?![/\-]\d)"
+    r"(?P<post>\s?(?:€|(?i:euros?|eur)\b))?")
+_GROUPED = re.compile(r"(\d{1,3})((?:[" + _SEP + r"]\d{3})+)([.,]\d{1,2})?")
+# Words after which « 1 200 € » is one amount, not a quantity followed by a unit price.
+_TOTAL_CUE = re.compile(r"(?i)(?::|\b(?:total|ttc|ht|payer|montant|solde|somme|net|prix|acompte|reste|dû))\s*:?\s*$")
+
+
+def _read_number(num: str):
+    """(digits, decimals or None, separator kind) when `num` has exactly one reading, else None.
+    kind: "" (no thousands separator), "space", "nbsp", "dot", "comma", "apos"; "zero" = a group starting with 0."""
+    g = _GROUPED.fullmatch(num)
+    if not g:
+        whole, _, dec = num.replace(",", ".").partition(".")
+        return whole, dec or None, ""
+    first, groups, dec = g.group(1), g.group(2), g.group(3)
+    kinds = {"space" if c == " " else "nbsp" if c in _NBSP else "dot" if c == "." else "comma" if c == "," else "apos"
+             for c in groups[::4]}
+    if len(kinds) > 1:
+        return None                                   # 1.250 000: two different separators, no single reading
+    kind = kinds.pop()
+    if kind in ("dot", "comma"):
+        if dec and dec[0] == ("." if kind == "dot" else ","):
+            return None                               # 1.250.00
+        if not dec and len(groups) == 4:
+            return None                               # 1.250 or 1,250: thousands, or three decimals
+    if first.startswith("0"):
+        return ("", None, "zero") if kind == "space" else None
+    return first + re.sub(r"\D", "", groups), (dec[1:] if dec else None), kind
+
+
+def _rewrite(m: re.Match) -> str:
+    num, sign = m.group("num"), "-" if m.group("sign") else ""
+    money = bool(m.group("pre") or m.group("post"))
+    read = _read_number(num)
+    if read is None:
+        return m.group(0)
+    digits, dec, kind = read
+    if kind == "zero":                                # « Réf 012 250,00 € »: the amount is the last group only
+        tail = _read_number(num[num.rfind(" ") + 1:])
+        if not money or m.group("pre") or tail[1] is None:
+            return m.group(0)
+        return f"{num[:num.rfind(' ') + 1]}{tail[0]}.{tail[1].ljust(2, '0')} EUR"
+    if not money:
+        # A statement column has no € sign: join only the thousands that cannot be anything else.
+        if dec and kind in ("nbsp", "dot", "comma", "apos"):
+            return f"{sign}{digits}.{dec}"
+        return m.group(0)
+    if kind == "space" and dec is None and not _TOTAL_CUE.search(m.string[max(0, m.start() - 40):m.start()]):
+        return m.group(0)                             # « 2 150 € » in a table row may be quantity 2, unit price 150 €
+    return f"{sign}{digits}.{(dec or '').ljust(2, '0')} EUR"
 
 
 def normalise_amounts(text: str) -> str:
-    """'2 250,00 €' -> '2250.00 EUR'. Small models misread French thousands separators; make it unambiguous."""
-    return _AMOUNT.sub(lambda m: f"{m.group(1)}{m.group(2).replace(' ', '').replace(chr(0x202f), '').replace(chr(0xa0), '')}.{m.group(3)} EUR", text)
+    """'2 250,00 €', '2.250,00 EUR', '€2,250.00', 'Total : 1 200 €' -> '2250.00 EUR' / '1200.00 EUR'.
+    Small models misread thousands separators; an amount with one possible reading is rewritten, the rest is
+    left as printed (pipeline/test_normalise_amounts.py lists both). Applying it twice changes nothing."""
+    return _AMOUNT.sub(_rewrite, text)
 
 
 OCR_URL = os.environ.get("IMPIA_OCR_URL", "https://api.mistral.ai/v1/ocr")
@@ -191,7 +249,7 @@ import hashlib
 CACHE_DIR = os.path.join(os.path.dirname(__file__), ".cache")
 
 
-PROMPT_VERSION = "3"   # bump when the prompt changes what the model must output (not for wording tweaks)
+PROMPT_VERSION = "4"   # bump when the prompt or normalise_amounts changes what the model reads or must output (not for wording tweaks)
 
 
 def _cache_key(path: str) -> str:
