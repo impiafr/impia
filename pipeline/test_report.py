@@ -131,6 +131,11 @@ class DocumentsRead(unittest.TestCase):
         self.assertIn("lecture incertaine — Document lu par OCR", html)
         self.assertNotIn("Documents lus", page())
 
+    def test_what_was_confirmed_is_printed_next_to_the_file(self):
+        html = page(documents=[{"file": "releve.pdf", "kind": "Relevé bancaire", "detail": "12 mouvements", "used": True, "notes": ["Rubrique non comptée : livret."],
+                                "verified": ["Relevé lu par colonnes, sans IA.", "Solde recalculé."], "confidence": 1.0}])
+        self.assertIn('Rubrique non comptée : livret.<small class="ok">Relevé lu par colonnes, sans IA. Solde recalculé.</small>', html)
+
 
 if __name__ == "__main__":
     unittest.main()

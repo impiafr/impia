@@ -169,6 +169,15 @@ class Extract(Base):
         self.assertEqual(r.json()["reason"], "model")
 
 
+    def test_a_server_without_a_model_says_so_instead_of_try_again(self):
+        with mock.patch.object(index, "EXTRACTOR", "mistral"), mock.patch.dict(os.environ, {"MISTRAL_API_KEY": ""}), \
+             mock.patch("pipeline.extract_mistral.URL", "https://api.eu.mistral.ai/v1/chat/completions"), \
+             mock.patch("urllib.request.urlopen", side_effect=AssertionError("no call without a key")):
+            r = upload(name="lettre.pdf", data=pages_pdf(1, "Bonjour, voici un courrier sans aucun montant, seulement quelques phrases pour remplir la page."))
+        self.assertEqual((r.status_code, r.json()["reason"]), (503, "no_model"))
+        self.assertIn("n'est pas activé sur ce serveur", r.json()["error"])
+
+
 class Limits(Base):
     def test_a_statement_with_columns_is_read_without_any_model_call(self):
         """A paper-style statement: every amount sits under Débit or Crédit and the balances agree, so no text leaves the server."""
@@ -260,8 +269,19 @@ class Compute(Base):
         body = r.json()
         self.assertEqual(body["result"]["boxes"], {"5HQ": 7500.0})
         self.assertTrue(any("URSSAF T3" in f for f in body["result"]["flags"]))
-        self.assertIn("Votre 2042-C-PRO, case par case.", body["html"])
+        self.assertIn("case par case.", body["html"])
         self.assertEqual(r.headers.get("cache-control"), "no-store")
+
+    def test_files_that_could_not_be_read_are_named_in_the_recap(self):
+        """The PDF the user keeps must not say « pas de factures » without saying which files were never read."""
+        r = client.post("/api/compute", json={"documents": case_08_documents(), "vl": False, "year": 2026, "unread": ["scan août.pdf", "x" * 500]})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()["result"]["documents"][-2]["kind"], "Non lu")
+        self.assertIn("2 documents non pris en compte : scan août.pdf (non lu)", " ".join(r.json()["result"]["flags"]))
+        self.assertIn("scan août.pdf", r.json()["html"])
+        self.assertLess(len(r.json()["result"]["documents"][-1]["file"]), 201)
+        too_many = client.post("/api/compute", json={"documents": case_08_documents(), "unread": ["a.pdf"] * 21})
+        self.assertEqual((too_many.status_code, too_many.json()["reason"]), (422, "count"))
 
     def test_user_answers_override_the_documents(self):
         r = client.post("/api/compute", json={"documents": case_08_documents(), "activity": "BNC", "vl": True, "year": 2026})

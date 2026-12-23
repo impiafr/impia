@@ -11,6 +11,7 @@ import json, re, sys, html
 from datetime import date
 from pathlib import Path
 from .rules import BOXES
+from .schema import DOUBTFUL
 
 BOX_LABELS = {
     "5KO": "Ventes de marchandises (micro-BIC)", "5KP": "Prestations de services (micro-BIC)", "5HQ": "Recettes (micro-BNC)",
@@ -21,8 +22,8 @@ CAT_FR = {"BIC_VENTES": "ventes", "BIC_SERVICES": "prestations BIC", "BNC": "BNC
 ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}")
 
 CSS = """
-:root{--bg:#F7F6F9;--paper:#fff;--ink:#141320;--ink-2:#5A5870;--muted:#8C8A9E;--line:rgba(20,19,32,.08);--line-2:rgba(20,19,32,.14);
---violet:#6B4EFF;--violet-ink:#5238E0;--violet-soft:#EEEAFF;--amber:#C9790A;--amber-soft:#FFF2DC;--green:#1E9D63;--green-soft:#E3F6EC;
+:root{--bg:#F7F6F9;--paper:#fff;--ink:#141320;--ink-2:#5A5870;--muted:#6A687E;--line:rgba(20,19,32,.08);--line-2:rgba(20,19,32,.14);
+--violet:#6B4EFF;--violet-ink:#5238E0;--violet-soft:#EEEAFF;--amber:#955806;--amber-soft:#FFF2DC;--green:#14754A;--green-soft:#E3F6EC;
 --display:'Fraunces',Georgia,serif;--body:'Figtree',-apple-system,'Segoe UI',sans-serif;--mono:'Geist Mono','SF Mono',Consolas,monospace}
 *{box-sizing:border-box;margin:0;padding:0}
 body{background:var(--bg);color:var(--ink);font-family:var(--body);font-size:16px;line-height:1.55;padding:32px 20px}
@@ -31,6 +32,7 @@ header{display:flex;justify-content:space-between;align-items:baseline;gap:16px;
 .brand{font-family:var(--display);font-size:26px;letter-spacing:-.02em}.brand i{font-style:normal;color:var(--violet)}
 .meta{font-size:13px;color:var(--muted);font-family:var(--mono)}
 h1{font-family:var(--display);font-weight:400;font-size:38px;line-height:1.05;letter-spacing:-.015em;margin:8px 0 6px}
+.nb{white-space:nowrap}
 .sub{color:var(--ink-2);margin-bottom:28px}
 h2{font-family:var(--body);font-weight:500;font-size:13px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted);margin:32px 0 12px}
 .box{display:grid;grid-template-columns:80px 1fr auto;gap:16px;align-items:center;padding:18px 20px;border:1px solid var(--line-2);border-radius:14px;background:var(--paper);margin-bottom:10px}
@@ -53,6 +55,7 @@ td.empty-row{color:var(--muted);text-align:center;padding:18px}
 tr:last-child td{border-bottom:0}
 .neg{color:var(--amber)}
 .c-kind{width:230px}.docs td small{display:block;color:var(--muted);font-size:12.5px;margin-top:2px}
+.docs td small.ok{color:var(--green)}
 tr.unused td{color:var(--amber)}.docs td.rem{font-size:13px;color:var(--ink-2)}
 ul.excl{list-style:none;display:grid;gap:6px;font-size:13.5px;color:var(--muted)}
 ul.excl li{padding:8px 12px;border:1px dashed var(--line-2);border-radius:10px;overflow-wrap:anywhere}
@@ -136,11 +139,13 @@ def documents_section(documents: list[dict]) -> str:
     e = html.escape
     rows = []
     for s in documents:
-        marks = ([] if s.get("used") else ["non pris en compte"]) + (["lecture incertaine"] if (s.get("confidence") if s.get("confidence") is not None else 1) < 0.6 else [])
+        doubtful = s.get("confidence") is not None and s["confidence"] < DOUBTFUL
+        marks = ["non pris en compte"] if not s.get("used") else ["lecture incertaine"] if doubtful else []
         notes = " ".join(n for n in (s.get("notes") or []) if n)
         remark = " · ".join(marks) + (" — " if marks and notes else "") + notes
+        verified = " ".join(s.get("verified") or [])
         rows.append(f'<tr{"" if s.get("used") else " class=\"unused\""}><td class="src">{e(s.get("file") or "document")}</td>'
-                    f'<td>{e(s.get("kind") or "")}<small>{e(s.get("detail") or "")}</small></td><td class="rem src">{e(remark)}</td></tr>')
+                    f'<td>{e(s.get("kind") or "")}<small>{e(s.get("detail") or "")}</small></td><td class="rem src">{e(remark)}{f'<small class="ok">{e(verified)}</small>' if verified else ""}</td></tr>')
     return (f'<h2>Documents lus ({len(documents)})</h2><div class="tbl"><table class="docs"><colgroup><col><col class="c-kind"><col></colgroup>'
             f'<thead><tr><th>Fichier</th><th>Lu comme</th><th>Remarques</th></tr></thead><tbody>{"".join(rows)}</tbody></table></div>')
 
@@ -200,7 +205,7 @@ def render(result: dict, title: str = "Récapitulatif 2042-C-PRO", generated: st
     return f"""<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{e(title)} · {year_txt}</title><style>{CSS}</style></head><body><div class="wrap">
 <header><span class="brand">imp<i>i</i>a</span><span class="meta">Revenus {year_txt} · déclaration {year + 1 if year else "—"} · généré le {e(generated)}</span></header>
-<h1>Votre 2042-C-PRO, case par case.</h1>
+<h1>Votre <span class="nb">2042-C-PRO</span>, case par case.</h1>
 <p class="sub">Montants calculés à partir de vos documents : chiffre d'affaires <strong>encaissé</strong> entre le 1er janvier et le 31 décembre {year_txt}, hors TVA, avant abattement.{activity_txt} Versement libératoire : <strong>{"oui" if vl else ("non" if vl is False else "non renseigné")}</strong>. Vous vérifiez, puis vous reportez vous-même ces montants sur impots.gouv.fr.</p>
 <h2>Cases à remplir</h2>{box_html}
 <h2>Points à vérifier avant de déclarer</h2>{flags_html or '<div class="empty">Rien à signaler.</div>'}

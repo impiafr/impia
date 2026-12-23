@@ -180,5 +180,36 @@ class FrenchWording(unittest.TestCase):
         self.assertEqual(report.biggest_amount("Écart +5000.00 €, à vérifier"), 5000.0)
 
 
+class DoubtfulReadings(unittest.TestCase):
+    """What the reader could not confirm is said where the user looks first, not only in the list of files."""
+
+    def invoice(self, n=1, confidence=0.5, notes=("Total HT lu 120,00 €, introuvable dans le document : à vérifier sur l'original.",)):
+        return Document(f"facture_{n}.pdf", "invoice", confidence=confidence, notes=list(notes),
+                        invoice=Invoice(f"F-{n}", f"2026-03-{n:02d}", "Atelier Fictif", [], 120.0 + n))
+
+    def flags(self, *docs):
+        return [f for f in rules.compute(list(docs), 2026, activity="Activité libérale (BNC)", vl=False).flags if "Lecture à vérifier" in f or "autres documents" in f]
+
+    def test_an_unconfirmed_amount_is_a_point_to_check(self):
+        self.assertEqual(self.flags(self.invoice()),
+                         ["Lecture à vérifier : « facture_1.pdf ». Total HT lu 120,00 €, introuvable dans le document : à vérifier sur l'original."])
+
+    def test_a_confirmed_reading_says_nothing(self):
+        self.assertEqual(self.flags(self.invoice(confidence=1.0, notes=())), [])
+
+    def test_a_file_left_out_is_not_announced_twice(self):
+        self.assertEqual(self.flags(Document("photo.pdf", "other", confidence=0.0, notes=["illisible"])), [])
+
+    def test_a_long_list_stays_readable(self):
+        found = self.flags(*[self.invoice(n) for n in range(1, 9)])
+        self.assertEqual(len(found), 6)
+        self.assertEqual(found[-1], "3 autres documents à vérifier : voir les remarques dans « Documents lus ».")
+
+    def test_what_was_confirmed_follows_the_file(self):
+        doc = self.invoice(confidence=1.0, notes=())
+        doc.verified = ["Facture lue sans IA."]
+        self.assertEqual(rules.compute([doc], 2026).documents[0]["verified"], ["Facture lue sans IA."])
+
+
 if __name__ == "__main__":
     unittest.main()

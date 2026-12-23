@@ -2,7 +2,7 @@
   var MAX=20, MAXB=4*1024*1024, state={files:[],act:'auto',vl:'non',year:'2026',docs:[]};
   var $=function(id){return document.getElementById(id)};
   var drop=$('drop'),input=$('file'),list=$('files'),go=$('go'),msg=$('msg'),count=$('count'),recap=$('recap'),frame=$('frame');
-  var run=0, ctl=null, running=false, modelReady=true;
+  var run=0, ctl=null, running=false;
 
   function say(text,kind){msg.textContent=text||'';msg.className='msg'+(text?' '+kind:'');}
   function fmt(b){return b>1048576?(b/1048576).toFixed(1)+' Mo':Math.round(b/1024)+' Ko'}
@@ -18,17 +18,19 @@
     return 'Non reconnu : ni facture, ni relevé, ni récapitulatif URSSAF';
   }
   function recognised(d){return !!(d&&((d.invoice&&(d.doc_type==='invoice'||d.doc_type==='credit_note'))||(d.bank&&d.doc_type==='bank_statement')||d.urssaf))}
+  function doubtful(d){return !!d&&typeof d.confidence==='number'&&d.confidence<.6}   // same threshold as the récapitulatif (schema.DOUBTFUL)
   function render(){
     list.innerHTML='';
     state.files.forEach(function(f){
       var li=document.createElement('li');
-      li.innerHTML='<span class="n"></span><small></small><span class="st"></span><button type="button" aria-label="Retirer">×</button><span class="d"></span><span class="w"></span>';
+      li.innerHTML='<span class="n"></span><small></small><span class="st"></span><button type="button" aria-label="Retirer">×</button><span class="d"></span><span class="v"></span><span class="w"></span>';
       li.querySelector('.n').textContent=f.file.name; li.querySelector('small').textContent=fmt(f.file.size);
-      var st=li.querySelector('.st'),warn=f.status==='ok'&&(!recognised(f.doc)||(f.warnings||[]).length>0);
+      var st=li.querySelector('.st'),warn=f.status==='ok'&&(!recognised(f.doc)||doubtful(f.doc));
       st.textContent=f.status==='ok'?(recognised(f.doc)?(warn?'lu · à vérifier':'lu'):'non reconnu'):f.status==='err'?(f.error||'erreur'):f.status==='run'?'lecture…':'en attente';
       st.className='st '+(f.status==='ok'&&warn?'warn':(f.status||''));
       li.querySelector('.d').textContent=f.status==='ok'?summary(f.doc):'';
-      li.querySelector('.w').textContent=f.status==='ok'?(f.warnings||[]).join(' '):'';
+      li.querySelector('.v').textContent=f.status==='ok'&&f.doc?(f.doc.verified||[]).join(' '):'';
+      var w=li.querySelector('.w');w.textContent=f.status==='ok'?(f.warnings||[]).join(' '):'';w.className=warn?'w':'w note';
       var rm=li.querySelector('button');rm.disabled=running;
       rm.addEventListener('click',function(){var k=state.files.indexOf(f);if(k>-1&&!running){state.files.splice(k,1);render();}});
       list.appendChild(li);
@@ -123,7 +125,8 @@
     if(!state.docs.length){setRunning(false);say('Aucun document n’a pu être lu.','err');return;}
     say('Calcul des cases…','info');
     var res=await call('/api/compute',{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({documents:state.docs,activity:state.act==='auto'?null:state.act,vl:state.vl==='oui'?true:state.vl==='non'?false:null,year:+state.year})},60000);
+      body:JSON.stringify({documents:state.docs,activity:state.act==='auto'?null:state.act,vl:state.vl==='oui'?true:state.vl==='non'?false:null,year:+state.year,
+        unread:state.files.filter(function(f){return f.status==='err'}).map(function(f){return f.file.name})})},60000);
     if(res.aborted||my!==run)return;
     setRunning(false);
     if(!res.ok){say('Calcul impossible : '+res.error+'.','err');return;}
@@ -159,7 +162,7 @@
     state.files=[];state.docs=[];state.act='auto';state.vl='non';state.year='2026';pick('act','auto');pick('vl','non');pick('year','2026');tag();
     input.value='';frame.srcdoc='';frame.style.height='';recap.style.display='none';say('');render();
   });
-  call('/api/health',{method:'GET'},8000).then(function(h){   // a server without a reader model: say it now, not after a 503 per file
-    if(h.ok&&h.json&&h.json.model_ready===false){modelReady=false;say('Ce serveur n’a pas de modèle de lecture configuré : seul « Voir un exemple » fonctionne.','info');}
+  call('/api/health',{method:'GET'},8000).then(function(h){   // a server without a reader model: say what still works before the first file
+    if(h.ok&&h.json&&h.json.model_ready===false&&!state.files.length)say('Le modèle de lecture n’est pas activé sur ce serveur. Les relevés bancaires et les documents dont les montants se recoupent sont lus sans lui ; les autres seront marqués « non lu ».','info');
   });
 })();

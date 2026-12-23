@@ -16,7 +16,7 @@ from collections import Counter, defaultdict
 from .dates import is_iso_day
 from dataclasses import dataclass, field
 from .fr import eur as _eur, eur_signed as _eur_signed, fr_date as _fr_date, plural as _plural
-from .schema import Document, Invoice, BankLine, UrssafRecap, UrssafQuarter
+from .schema import DOUBTFUL, Document, Invoice, BankLine, UrssafRecap, UrssafQuarter
 
 BOXES = {"BIC_VENTES": ("5KO", "5TA"), "BIC_SERVICES": ("5KP", "5TB"), "BNC": ("5HQ", "5TE")}
 TOL = 0.5  # euros
@@ -318,9 +318,24 @@ def _document_summary(d: Document) -> dict:
         kind, detail, used = "Récapitulatif URSSAF", f"{d.urssaf.year or 'année ?'} · {_plural(len(d.urssaf.quarters), 'période')}", True
     elif d.doc_type == "expense":
         kind, detail, used = "Achat ou dépense", "hors chiffre d'affaires", False
+    elif d.doc_type == "unread":
+        kind, detail, used = "Non lu", "ce fichier n'a pas pu être lu", False
     else:
         kind, detail, used = "Non reconnu", "ni facture, ni relevé, ni récapitulatif URSSAF", False
-    return {"file": name, "kind": kind, "detail": detail, "used": used, "notes": list(d.notes), "confidence": d.confidence}
+    return {"file": name, "kind": kind, "detail": detail, "used": used, "notes": list(d.notes), "verified": list(d.verified), "confidence": d.confidence}
+
+
+MAX_DOUBTS = 5       # beyond that the récapitulatif sends to the list of files
+
+
+def _doubt_flags(documents: list[dict]) -> list[str]:
+    """One point to check per file whose reading could not be confirmed. A file left out already has its own flag."""
+    doubtful = [s for s in documents if s["used"] and s["confidence"] < DOUBTFUL]
+    flags = [" ".join([f"Lecture à vérifier : « {s['file']} ».", *s["notes"][:3]]) for s in doubtful[:MAX_DOUBTS]]
+    more = len(doubtful) - MAX_DOUBTS
+    if more > 0:
+        flags.append(f"{more} autre{'s' if more > 1 else ''} document{'s' if more > 1 else ''} à vérifier : voir les remarques dans « Documents lus ».")
+    return flags
 
 
 MAX_SUBSET_RECEIPTS, MAX_SUBSET_TARGET = 200, 200_000
@@ -412,6 +427,7 @@ def compute(docs: list[Document], year: int, activity: str | None = None, vl: bo
         res.flags.append(f"{_plural(len(unused), 'document')} non pris en compte : "
                          + ", ".join(f"{s['file']} ({s['kind'].lower()})" for s in unused[:6]) + ("…" if len(unused) > 6 else "")
                          + ". Si c'est une facture, un relevé ou un récapitulatif URSSAF, le fichier n'a pas été lu correctement : à vérifier.")
+    res.flags.extend(_doubt_flags(res.documents))
     res.flags.extend(recap_flags)
     for num, n in dup_invoices:
         res.flags.append(f"{num} : déposée {n} fois, comptée une fois.")

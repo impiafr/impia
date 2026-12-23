@@ -163,6 +163,7 @@ def document_from_dict(d: dict, file: str = "") -> Document:
     return doc
 
 
+DOUBTFUL = 0.6                     # a confidence below this is said to the user as « lecture à vérifier »
 PERIODS = {f"T{i}" for i in range(1, 5)} | {f"M{i}" for i in range(1, 13)} | {"AN"}
 MONTHS_FR = {n: i + 1 for i, n in enumerate(["JANVIER", "FEVRIER", "MARS", "AVRIL", "MAI", "JUIN", "JUILLET", "AOUT", "SEPTEMBRE", "OCTOBRE", "NOVEMBRE", "DECEMBRE"])}
 MONTHS_FR.update({"FÉVRIER": 2, "AOÛT": 8, "DÉCEMBRE": 12})

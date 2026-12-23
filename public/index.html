@@ -11,8 +11,8 @@
   <meta name="robots" content="noindex"/>
   <link rel="icon" href="https://impia.fr/favicon.svg" type="image/svg+xml"/>
   <style>
-    :root{--bg:#F7F6F9;--paper:#fff;--ink:#141320;--ink-2:#5A5870;--muted:#8C8A9E;--line:rgba(20,19,32,.08);--line-2:rgba(20,19,32,.14);--violet:#6B4EFF;--violet-ink:#5238E0;--violet-soft:#EEEAFF;--soft:#F2F1F6;
-      --amber:#C9790A;--amber-soft:#FFF2DC;--green:#1E9D63;--green-soft:#E3F6EC;--red:#C0392B;--red-soft:#FDECEA;--on-ink:#fff;--ink-hover:#2A2840;--glass:rgba(255,255,255,.6);
+    :root{--bg:#F7F6F9;--paper:#fff;--ink:#141320;--ink-2:#5A5870;--muted:#6A687E;--line:rgba(20,19,32,.08);--line-2:rgba(20,19,32,.14);--violet:#6B4EFF;--violet-ink:#5238E0;--violet-soft:#EEEAFF;--soft:#F2F1F6;
+      --amber:#955806;--amber-soft:#FFF2DC;--green:#14754A;--green-soft:#E3F6EC;--red:#C0392B;--red-soft:#FDECEA;--on-ink:#fff;--ink-hover:#2A2840;--glass:rgba(255,255,255,.6);
       --sky-a:#B9A6FF;--sky-b:#F4B4C9;--sky-c:#FFD5B5;--sky-d:#CFE3FF;--sky-glow:#fff;
       --display:'Fraunces',Georgia,serif;--body:'Figtree',-apple-system,'Segoe UI',sans-serif;--mono:'Geist Mono',Consolas,monospace;--ease-out:cubic-bezier(.23,1,.32,1);color-scheme:light}
     @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0F0E16;--paper:#17161F;--ink:#F2F0F7;--ink-2:#B3B0C2;--muted:#817E92;--line:rgba(255,255,255,.08);--line-2:rgba(255,255,255,.14);--violet:#8B74FF;--violet-ink:#B4A4FF;--violet-soft:rgba(139,116,255,.16);--soft:#201F2B;
@@ -61,13 +61,15 @@
     .files li{display:grid;grid-template-columns:1fr auto auto auto;gap:4px 10px;align-items:center;padding:9px 12px;border:1px solid var(--line);border-radius:10px;font-size:14px}
     .files li .d{grid-column:1/-1;font-size:13px;color:var(--ink-2)}.files li .d:empty{display:none}
     .files li .w{grid-column:1/-1;font-size:12.5px;color:var(--amber);line-height:1.4}.files li .w:empty{display:none}
+    .files li .w.note{color:var(--ink-2)}
+    .files li .v{grid-column:1/-1;font-size:12.5px;color:var(--green);line-height:1.4}.files li .v:empty{display:none}
     .files li span.n{overflow-wrap:anywhere}
-    .files li small{color:var(--muted);font-family:var(--mono);font-size:12px;white-space:nowrap}
-    .files li .st{font-size:12px;padding:3px 8px;border-radius:999px;background:var(--soft);color:var(--ink-2);white-space:nowrap}
+    .files li small{grid-area:1/2;color:var(--muted);font-family:var(--mono);font-size:12px;white-space:nowrap}
+    .files li .st{grid-area:1/3;font-size:12px;padding:3px 8px;border-radius:999px;background:var(--soft);color:var(--ink-2);white-space:nowrap}
     .files li .st.ok{background:var(--green-soft);color:var(--green)}.files li .st.run{background:var(--violet-soft);color:var(--violet-ink)}
     .files li .st.warn{background:var(--amber-soft);color:var(--amber)}
-    .files li .st.err{background:var(--red-soft);color:var(--red);white-space:normal;grid-column:1/-1;border-radius:8px;padding:6px 10px;line-height:1.4}
-    .files li button{background:none;border:0;color:var(--muted);cursor:pointer;font-size:18px;line-height:1;padding:4px 8px;border-radius:8px;transition:transform 160ms var(--ease-out),background 150ms ease}
+    .files li .st.err{grid-area:2/1/auto/-1;background:var(--red-soft);color:var(--red);white-space:normal;border-radius:8px;padding:6px 10px;line-height:1.4}
+    .files li button{grid-area:1/4;background:none;border:0;color:var(--muted);cursor:pointer;font-size:18px;line-height:1;padding:4px 8px;border-radius:8px;transition:transform 160ms var(--ease-out),background 150ms ease}
     .files li button:active{transform:scale(.9);background:var(--soft)}
     .files li button:disabled{opacity:.35;cursor:not-allowed}
     .q{display:grid;gap:14px}
@@ -105,7 +107,7 @@
 
 <header class="hero"><div class="sky" aria-hidden="true"></div>
   <span class="tag" id="tag">Revenus 2026 · déclaration 2027 · en développement</span>
-  <h1>Vérifiez votre 2042-C-PRO <em>à partir de vos documents.</em></h1>
+  <h1>Vérifiez votre <span style="white-space:nowrap">2042-C-PRO</span> <em>à partir de vos documents.</em></h1>
   <p class="lead">Déposez vos factures, relevés bancaires et récapitulatifs URSSAF de l'année. Chaque document est lu, puis oublié : rien n'est enregistré sur nos serveurs.</p>
 </header>
 
@@ -172,7 +174,8 @@
     <summary>Ce qui arrive à vos documents</summary>
     <ol>
       <li>Chaque fichier est envoyé au serveur <strong>un par un</strong>, lu en mémoire, puis oublié dès la réponse. Aucun fichier n'est écrit sur un disque, aucun contenu n'est journalisé.</li>
-      <li>Le texte du document est transmis au modèle de lecture (Mistral AI, France) pour en extraire les montants, dates et numéros. Pour un scan ou une photo sans texte, c'est le fichier lui-même qui est transmis à Mistral, pour la lecture optique. Rien d'autre.</li>
+      <li>Quand un document se vérifie par lui-même (les colonnes et le solde d'un relevé, les totaux d'une facture), le serveur d'Impia le lit <strong>sans IA</strong> et l'indique sous le nom du fichier : rien n'est transmis à personne.</li>
+      <li>Sinon, son texte est transmis au modèle de lecture (Mistral AI, France) pour en extraire les montants, dates et numéros. Pour un scan ou une photo sans texte, c'est le fichier lui-même qui est transmis à Mistral, pour la lecture optique. Rien d'autre.</li>
       <li>Les montants extraits restent <strong>dans votre navigateur</strong>. Le calcul des cases se fait sur un second appel, qui ne garde rien non plus.</li>
       <li>Le récapitulatif n'existe que dans cette page. « Tout effacer » ou fermer l'onglet : il n'en reste rien, nulle part.</li>
       <li>Impia ne conserve ni vos documents ni vos résultats. Seuls des <strong>compteurs anonymes</strong> (nombre d'analyses, de documents et d'erreurs par mois) sont tenus pour suivre l'outil : ni contenu, ni adresse IP, ni identifiant.</li>

@@ -24,7 +24,11 @@ MIN_TEXT_CHARS = 40   # below this, a PDF has no usable text layer (scan, photo)
 
 
 class ModelUnavailable(RuntimeError):
-    """The model endpoint could not be used (no key, HTTP failure, time budget exhausted): not the document's fault."""
+    """The model endpoint could not be used (HTTP failure, time budget exhausted): not the document's fault."""
+
+
+class ModelNotConfigured(ModelUnavailable):
+    """This server has no reader model at all: trying again will not help, reading by code still works."""
 
 
 _DEADLINE: contextvars.ContextVar = contextvars.ContextVar("impia_llm_deadline", default=None)
@@ -181,7 +185,7 @@ def _call(messages: list[dict]) -> str:
     key = os.environ.get("MISTRAL_API_KEY", "")
     local = "localhost" in URL or "127.0.0.1" in URL
     if not key and not local:
-        raise ModelUnavailable("MISTRAL_API_KEY manquante (ou IMPIA_LLM_URL vers un Ollama local)")
+        raise ModelNotConfigured("MISTRAL_API_KEY manquante (ou IMPIA_LLM_URL vers un Ollama local)")
     body = json.dumps({"model": MODEL, "temperature": 0, "max_tokens": MAX_OUTPUT_TOKENS, "response_format": {"type": "json_object"},
                        "messages": messages}).encode()
     headers = {"Content-Type": "application/json"}

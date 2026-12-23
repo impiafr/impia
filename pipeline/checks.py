@@ -19,7 +19,7 @@ from .dates import FR_MONTHS, fold, is_iso_day, parse_date
 from .fr import eur, fr_date, plural
 from .schema import Document
 
-LOW_CONFIDENCE = 0.5          # below report.py's « lecture incertaine » threshold
+LOW_CONFIDENCE = 0.5          # below schema.DOUBTFUL: the récapitulatif asks the user to look at the original
 CENT = 0.011
 MAX_LISTED = 3                # movements named in one sentence; the rest is counted
 

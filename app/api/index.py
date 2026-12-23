@@ -32,13 +32,13 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from pipeline import rules, report, extract_csv, extract_xlsx, extract_mistral, facturx        # noqa: E402
-from pipeline.checks import check                                       # noqa: E402
-from pipeline.extract_mistral import ModelUnavailable, MIN_TEXT_CHARS, MAX_OCR_PAGES   # noqa: E402
+from pipeline.checks import LOW_CONFIDENCE, check                                       # noqa: E402
+from pipeline.extract_mistral import ModelNotConfigured, ModelUnavailable, MIN_TEXT_CHARS, MAX_OCR_PAGES   # noqa: E402
 import logging, pypdf.filters   # noqa: E402
 logging.getLogger("pypdf").setLevel(logging.ERROR)        # pypdf warnings name fonts and objects, never content; the logs stay ours
 pypdf.filters.ZLIB_MAX_OUTPUT_LENGTH = 2_000_000           # one content stream above 2 MB decompressed is not an invoice: refuse instead of chewing CPU
 from pipeline.statement_columns import StatementReader                  # noqa: E402
-from pipeline.schema import document_from_dict                          # noqa: E402
+from pipeline.schema import Document, document_from_dict                          # noqa: E402
 
 MAX_BYTES = 4 * 1024 * 1024          # Vercel refuses request bodies above 4.5 MB; the page promises the same limit
 MAX_DOCS = 20
@@ -214,6 +214,7 @@ def _read_document(data: bytes, name: str):
         doc = extract_mistral.extract_from_text(extract_mistral.normalise_amounts(text), name)
     if ocr_used:
         doc.notes.append("Document lu par OCR (scan ou photo) : vérifiez chaque montant avec l'original.")
+        doc.confidence = min(doc.confidence, LOW_CONFIDENCE)       # the text itself is a reading: matching it proves nothing
     if len(parts) < n_pages:
         doc.notes.append(f"Document long : {len(parts)} page{'s' if len(parts) > 1 else ''} sur {n_pages} lue{'s' if len(parts) > 1 else ''}. Découpez-le, ou préférez l'export CSV de votre banque.")
     return doc
@@ -245,6 +246,10 @@ async def extract(request: Request):
     except Refused as r:
         _count(f"refused:{r.reason}")
         return _err(r.status, r.message, r.reason)
+    except ModelNotConfigured:
+        _count("refused:no_model")
+        return _err(503, "Non lu : ce document demande le modèle de lecture, qui n'est pas activé sur ce serveur. "
+                         "Pour un relevé, déposez l'export CSV ou Excel de votre banque.", "no_model")
     except ModelUnavailable as ex:
         _note(ex); _count("refused:model")
         return _err(503, "Le modèle de lecture n'a pas répondu. Réessayez dans un instant.", "model")
@@ -262,6 +267,7 @@ class ComputeIn(BaseModel):
     activity: Optional[str] = None
     vl: Optional[bool] = None
     year: int = Field(2026, ge=2000, le=2100)
+    unread: list[str] = []         # names of the files /api/extract refused: the récapitulatif says it was computed without them
 
 
 @app.post("/api/compute")
@@ -275,13 +281,14 @@ async def compute(request: Request):
         return _err(422, "Requête invalide.", "invalid")
     if not body.documents:
         return _err(422, "Aucun document lisible.", "empty")
-    if len(body.documents) > MAX_DOCS:
+    if len(body.documents) > MAX_DOCS or len(body.unread) > MAX_DOCS:
         return _err(422, f"{MAX_DOCS} documents maximum par analyse.", "count")
     try:
         docs = [document_from_dict(d, str(d.get("file", ""))) for d in body.documents]
     except Exception as ex:      # a malformed document is a 422, never a 500 whose traceback would quote it
         _note(ex)
         return _err(422, "Données de document invalides.", "invalid")
+    docs += [Document(file=name[:200], doc_type="unread", confidence=0.0) for name in body.unread]
     activity = ACTIVITY_TEXT.get((body.activity or "").lower(), body.activity) or None
     try:
         res = rules.compute(docs, body.year, activity=activity, vl=body.vl).to_dict()
