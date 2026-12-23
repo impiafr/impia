@@ -14,7 +14,7 @@ from pypdf import PdfReader
 from . import facturx, statement_reader
 from .checks import check
 from .schema import Document, document_from_dict
-from .statement_columns import StatementReader, fix_directions
+from .statement_columns import StatementReader, fix_directions, without_side_tables
 
 MODEL = os.environ.get("IMPIA_MISTRAL_MODEL", "mistral-small-latest")
 # Any OpenAI-compatible chat endpoint works: Mistral's API by default, or a local Ollama
@@ -47,10 +47,10 @@ Tu reçois le texte d'UN document PDF. Tu renvoies UNIQUEMENT un objet JSON, san
  "issuer": {"name": str, "activity": str, "siret": str},
  "invoice": {"number": str, "date": "YYYY-MM-DD", "client": str,
              "lines": [{"label": str, "amount_ht": number, "category": "BIC_VENTES"|"BIC_SERVICES"|"BNC"|"UNKNOWN"}],
-             "total_ht": number, "vat_rate": number, "total_ttc": number|null, "is_credit_note": bool} | null,
+             "total_ht": number, "vat_rate": number, "total_ttc": number|null, "is_credit_note": bool, "paid_date": "YYYY-MM-DD"|null} | null,
  "bank": {"year": int, "lines": [{"date": "YYYY-MM-DD", "label": str, "amount": number positif, "direction": "credit" | "debit"}]} | null,
  "urssaf": {"year": int, "versement_liberatoire": bool|null,
-            "quarters": [{"quarter": "T1"|"T2"|"T3"|"T4" (ou "M1".."M12" si l'historique est mensuel), "category": "BIC_VENTES"|"BIC_SERVICES"|"BNC", "amount": number}]} | null,
+            "quarters": [{"quarter": "T1"|"T2"|"T3"|"T4" ("M1".."M12" si les déclarations sont mensuelles, "AN" pour un total annuel), "category": "BIC_VENTES"|"BIC_SERVICES"|"BNC", "amount": number}]} | null,
  "confidence": number entre 0 et 1,
  "notes": [str]
 }
@@ -63,7 +63,8 @@ Règles :
 - Relevé : les lignes "Solde", "Total", "Report" ne sont PAS des mouvements, ne les inclus pas. Une colonne "Débit" = direction "debit", "Crédit" = "credit", quel que soit l'ordre des colonnes.
 - Relevé réécrit "date | date de valeur | libellé | montant [débit]" ou "[crédit]" : une ligne = un mouvement, la première date est la bonne, [débit] / [crédit] donne la direction. Recopie le libellé en entier (il contient souvent le numéro de facture).
 - Facture à plusieurs lignes : amount_ht d'une ligne = son total (quantité × prix unitaire), pas le prix unitaire ; total_ht = le "Sous-total HT" ou "Net à payer" hors TVA du document.
-- Récapitulatif URSSAF : "Prestations de services BNC" ou toute mention BNC -> category "BNC" ; "Ventes de marchandises" -> "BIC_VENTES" ; "Prestations de services (BIC)" -> "BIC_SERVICES". Un historique mensuel donne une ligne par mois ("M1".."M12").
+- Récapitulatif URSSAF : "Prestations de services BNC" ou toute mention BNC -> category "BNC" ; "Ventes de marchandises" -> "BIC_VENTES" ; "Prestations de services (BIC)" -> "BIC_SERVICES". Un historique mensuel donne une ligne par mois ("M1".."M12"). Une attestation fiscale donne une ligne "AN" par catégorie. Ne prends que le chiffre d'affaires ou les recettes déclarés, jamais les cotisations payées.
+- paid_date : seulement si la facture dit elle-même quand elle a été payée ("Payée le 08/01/2027", "Réglé le") ; une échéance n'est pas un paiement.
 - Un seul bloc rempli par document : "invoice" pour une facture ou un avoir (et "bank": null, "urssaf": null) ; "bank" pour un relevé de compte ; "urssaf" pour un récapitulatif URSSAF. La mention "Paiement par virement" au bas d'une facture n'est PAS une ligne de relevé.
 - Ne devine jamais un montant absent : mets-le à 0 et explique dans notes.
 """
@@ -231,9 +232,14 @@ def extract_from_text(text: str, name: str) -> Document:
     """A Document from already-extracted text (the app receives bytes and never touches the disk): by code when the
     statement's columns say everything, by the model otherwise."""
     name = name[:200]
-    statement = statement_reader.read(text, name)
-    if statement:
-        return check(statement, text)
+    text, left_out = without_side_tables(text)
+    doc = statement_reader.read(text, name) or _ask_model(text, name)
+    if left_out and doc.doc_type == "bank_statement":
+        doc.notes.append(f"Rubrique non comptée : {' ; '.join(left_out[:3])}. Épargne, paiements annulés ou en attente ne sont pas des recettes.")
+    return check(doc, text)          # the whole text, not only the part the model was given: what was cut off shows up as unread
+
+
+def _ask_model(text: str, name: str) -> Document:
     if len(text.strip()) < MIN_TEXT_CHARS:
         d = Document(file=name, doc_type="other", confidence=0.0)
         d.notes.append("PDF sans texte (scan ?) : OCR nécessaire")
@@ -259,7 +265,7 @@ def extract_from_text(text: str, name: str) -> Document:
     if len(text) > MAX_PROMPT_CHARS:
         doc.notes.append(f"Document long : seul le début a été lu ({100 * MAX_PROMPT_CHARS // len(text)} %). "
                          "Pour un relevé annuel, préférez l'export CSV de votre banque.")
-    return check(doc, text)          # the whole text, not only the part the model was given: what was cut off shows up as unread
+    return doc
 
 
 # --- extraction cache: iterate on rules without paying for the model again ---

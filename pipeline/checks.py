@@ -137,8 +137,9 @@ def _check_invoice(doc: Document, text: str, printed: Counter, dates) -> tuple[l
         bad.append("Numéro de facture non lu : le rapprochement avec vos relevés se fait sur le montant et le client.")
     elif number not in _squash(text):
         bad.append(f"Numéro lu « {inv.number} », introuvable dans le document : à vérifier.")
-    if is_iso_day(inv.date) and not _date_is_printed(inv.date, dates):
-        bad.append(f"Date lue {fr_date(inv.date)}, introuvable dans le document : à vérifier.")
+    for label, day in (("Date lue", inv.date), ("Date de paiement lue", inv.paid_date)):
+        if is_iso_day(day) and not _date_is_printed(day, dates):
+            bad.append(f"{label} {fr_date(day)}, introuvable dans le document : à vérifier.")
     return bad, [] if bad else ["Montants, numéro et date retrouvés dans le document."]
 
 
@@ -189,9 +190,13 @@ def printed_balances(text: str) -> tuple[float, float] | None:
 
 
 _ROW_DATE = re.compile(r"(?:\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[/.\-]\d{1,2}(?:[/.\-](?:\d{4}|\d{2}))?|\d{1,2}(?:er)? [^\W\d_]{3,9}\.?(?: \d{4})?)(?![\d,])")
-_MONEY = re.compile(r"(?<![\d.,/\-])([-−+] ?)?((?:\d{1,3}(?:[ \u00a0\u202f.,'’]\d{3})+|\d+)[.,]\d{2})(?![\d/]|[.,]\d)(?: ?(?:€|EUR\b))?(?: \[(débit|crédit)\])?")
+_MONEY = re.compile(r"(?<![\d.,/\-])([-−+] ?)?((?:\d{1,3}(?:[ \u00a0\u202f.,'’]\d{3})+|\d+)[.,]\d{2})(?![\d/]|[.,]\d)"
+                    r"(?: ?(€|EUR\b))?(?: \[(débit|crédit)\]| ?(CR|DB|DT)\b| ?([-−+])(?=\s*$))?")
 # « TOTAL DES OPERATIONS » but not a card payment at « TOTAL ACCESS », « Page 2/3 » but not a client called « PAGE BLANCHE »
-_NOT_A_ROW = re.compile(r"[\s|]*(?:(?:(?:ancien|nouveau) solde|solde|(?:sous-)?totaux|(?:sous-)?total(?! (?:energies?|access|station|direct))|report|balance)\b|page ?\d)")
+_NOT_A_ROW = re.compile(r"[\s|]*(?:(?:(?:ancien|nouveau) solde|solde|(?:sous-)?totaux|(?:sous-)?total(?! (?:energies?|access|station|direct))|report|balance)\b|page ?\d|.*\bcapital (?:de|variable)\b)")
+_PERIOD_LINE = re.compile(_ROW_DATE.pattern + r" ?(?:au|jusqu'au|jusqu’au|à|to|-|–|→) ?" + _ROW_DATE.pattern)
+_VALUE_DATE = re.compile(r"(?:date de )?valeur\b", re.I)
+_DAY_LIKE = re.compile(r"(?:0[1-9]|[12]\d|3[01])\.(?:0[1-9]|1[0-2])")          # « 11.01 » next to an amount is a value date
 _MAX_TRAILING = 3             # label lines printed under the amount; more than that is the foot of a page
 
 
@@ -201,14 +206,18 @@ class Row:
     day: str                                                        # as printed: « 05.01 », « 2026-01-05 »
     amounts: list[tuple[int, int]] = field(default_factory=list)    # (cents, sign): the movement, maybe a running balance. sign: -1, +1, 0 = none printed
     label: str = ""
+    in_column: bool = False                                         # the amount carries its [débit] / [crédit] tag: the line is complete
 
 
-def printed_rows(text: str) -> list[Row]:
+def printed_rows(text: str, unplaced: list[str] | None = None) -> list[Row]:
     """A row starts at a line that begins with a date and runs to the next one: plain extraction may put the label and
-    the amounts on their own lines. Balance and total lines are left out."""
+    the amounts on their own lines. Balance and total lines are left out. [] when the dates come after their movement
+    (Wise), where a row cannot be told from its neighbour. `unplaced` receives the lines with an amount that belong to
+    no row: the small print of a statement, or a movement nobody could date."""
     rows: list[Row] = []
-    trailing: list[str] = []
-    total_below = False                                             # « Solde final » alone on its line: its amount is on the next one
+    trailing: list[str] = []                                        # text under the amounts of the open row
+    names: list[tuple[str, list[str]]] = []                         # [(line just above the date, text under the amounts)] per row
+    total_above, above = False, ""                                  # « Solde final » alone on its line: its amounts are below
     for raw in text.splitlines():
         line = raw.strip(" |*\t")
         if not line:
@@ -217,29 +226,53 @@ def printed_rows(text: str) -> list[Row]:
         rest = line[start.end():].lstrip(" |") if start else line
         value_date = _ROW_DATE.match(rest) if start else None
         rest = rest[value_date.end():].lstrip(" |") if value_date else rest
+        if _PERIOD_LINE.match(line):
+            continue
         if start:
-            if rows and rows[-1].amounts and len(trailing) <= _MAX_TRAILING:
-                rows[-1].label = " ".join([rows[-1].label, *trailing]).strip()
-            trailing = []
-            if not rest and rows and not rows[-1].amounts and not rows[-1].label:
+            if not rest and rows and not rows[-1].amounts:
                 continue                                            # a value date alone on its line
+            names.append((above, trailing := []))
             rows.append(Row(start.group()))
         money = list(_MONEY.finditer(rest))
-        if not rows or _NOT_A_ROW.match(fold(rest)):                # « 01/01/2026 Solde initial », not « VIR SOLDE F-12 »
-            total_below = not money
+        if _NOT_A_ROW.match(fold(rest)):                            # « 01/01/2026 Solde initial », not « VIR SOLDE F-12 »
+            total_above = not money
             continue
-        if total_below and money and not start and not _MONEY.sub("", rest).strip():
-            total_below = False
+        words = " ".join((rest[:money[0].start()] if money else rest).replace("|", " ").split())
+        if total_above and money and not start and not words:
             continue
-        row, total_below = rows[-1], False
-        words = " ".join(rest[:money[0].start()].replace("|", " ").split()) if money else " ".join(rest.replace("|", " ").split())
+        total_above = False
+        above = words or above
+        tagged = any(m.group(4) for m in money)
+        if not rows:
+            if tagged and words:
+                return []
+            continue
+        if not start and rows[-1].in_column:
+            if not tagged:                                          # its label was completed when the columns were read
+                if money and unplaced is not None:
+                    unplaced.append(line)
+                continue
+            names.append(("", trailing := []))
+            rows.append(Row(rows[-1].day))                          # a second movement under the same date
+        row = rows[-1]
         if row.amounts and not start:
             trailing.append(words)
         elif words:
             row.label = f"{row.label} {words}".strip()
         for m in money:
-            sign = {"débit": -1, "crédit": 1}.get(m.group(3)) or (0 if not m.group(1) else -1 if m.group(1)[0] in "-−" else 1)
+            if _DAY_LIKE.fullmatch(m.group(2)) and not (m.group(1) or m.group(3)) and (len(money) > 1 or row.amounts):
+                continue
+            mark = m.group(4) or m.group(5) or m.group(6) or (m.group(1) or "").strip()
+            sign = -1 if mark in ("débit", "DB", "DT", "-", "−") else 1 if mark else 0
             row.amounts.append((int(re.sub(r"\D", "", m.group(2))), sign))
+        row.in_column = row.in_column or tagged
+    name_first = rows and not any(r.label for r in rows)            # N26: the name is printed above the date, the details under the amount
+    for i, (row, (name, under)) in enumerate(zip(rows, names)):
+        last = i == len(rows) - 1
+        if name_first:
+            under = [t for t in (under if last else under[:-1]) if not _VALUE_DATE.match(t)]
+        if len(under) <= _MAX_TRAILING and not last or name_first:
+            row.label = " ".join([name if name_first else row.label, *under[:_MAX_TRAILING - 1 if name_first else None]]).strip()
     return [r for r in rows if r.amounts]
 
 
@@ -258,11 +291,17 @@ def _list(items: list[str]) -> str:
     return " ; ".join(items[:MAX_LISTED]) + (f" et {more} de plus" if more > 0 else "")
 
 
+_CURRENCY = re.compile(r"\b(?:releve (?:de compte )?en|devise(?: du compte)? ?:?|currency ?:?) ?(usd|gbp|chf|cad|aud|sek|nok|dkk|pln|jpy|mad)\b")
+
+
 def _check_bank(doc: Document, text: str, printed: Counter, dates) -> tuple[list[str], list[str]]:
     lines = [l for l in doc.bank.lines if not _NOT_A_ROW.match(fold(l.label))]      # a balance the reader kept: the rules drop it too
     if not lines:
         return ["Aucun mouvement lu sur ce relevé : à vérifier sur l'original."], []
     rows, bad = printed_rows(text), []
+    foreign = _CURRENCY.search(fold(text))
+    if foreign:
+        bad.append(f"Relevé en {foreign.group(1).upper()} : montants à convertir en euros avant de déclarer.")
     say = lambda l: f"{fr_date(l.date)} {eur(l.amount)}"
     left, open_rows = list(lines), []
     for row in rows:                                                   # each printed row takes one line of the answer
@@ -318,7 +357,6 @@ def _check_urssaf(doc: Document, text: str, printed: Counter, dates) -> tuple[li
     qs = doc.urssaf.quarters
     if not qs:
         return ["Aucune période lue sur ce document URSSAF : à vérifier sur l'original."], []
-    # monthly histories are added up by quarter before they get here: the sum itself is not printed, so nothing is said
     unknown = [q for q in qs if q.amount and _cents(q.amount) not in printed]
     if not unknown:
         return [], ["Montants retrouvés dans le document."]

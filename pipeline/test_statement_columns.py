@@ -14,7 +14,7 @@ V5 = ROOT / "testset" / "cases_v5"
 
 def read(layout: str, period=None) -> str | None:
     r = StatementReader()
-    r.period = period
+    r.period = period or (None, None)
     return r.rewrite(layout)
 
 

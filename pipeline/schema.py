@@ -4,7 +4,7 @@ Everything downstream (rules.py) only sees these objects, so the LLM can be swap
 touching the tax logic. Amounts are floats in EUR, dates are ISO strings 'YYYY-MM-DD'.
 """
 from __future__ import annotations
-import math
+import math, re
 from dataclasses import dataclass, field, asdict
 from typing import Optional
 from .dates import parse_date
@@ -30,6 +30,7 @@ class Invoice:
     vat_rate: float = 0.0          # 0 => "TVA non applicable, art. 293 B"
     total_ttc: Optional[float] = None
     is_credit_note: bool = False   # avoir: amounts are negative
+    paid_date: str = ""            # « Payée le 08/01/2027 » when the invoice says so (ISO), else ""
 
 
 @dataclass
@@ -47,7 +48,7 @@ class BankStatement:
 
 @dataclass
 class UrssafQuarter:
-    quarter: str                   # T1..T4
+    quarter: str                   # as declared: T1..T4, M1..M12 (monthly declarations), AN (a yearly total, on the attestation fiscale)
     category: str                  # one of CATEGORIES
     amount: float
 
@@ -126,7 +127,7 @@ def document_from_dict(d: dict, file: str = "") -> Document:
             number=_txt(inv.get("number")), date=_date_txt(inv.get("date")), client=_txt(inv.get("client")),
             lines=lines, total_ht=_num(inv.get("total_ht", sum(l.amount_ht for l in lines))),
             vat_rate=_num(inv.get("vat_rate", 0) or 0), total_ttc=None if inv.get("total_ttc") is None else _num(inv.get("total_ttc")),
-            is_credit_note=bool(inv.get("is_credit_note", False)),
+            is_credit_note=bool(inv.get("is_credit_note", False)), paid_date=_date_txt(inv.get("paid_date")),
         )
     if bank:
         if len(bank.get("lines") or []) > MAX_BANK_LINES:
@@ -147,21 +148,21 @@ def document_from_dict(d: dict, file: str = "") -> Document:
         qs = []
         for q in ur.get("quarters") or []:
             per = str(q.get("quarter") or q.get("period") or "").strip().upper()
-            m = None
-            if per.startswith("M") and per[1:].isdigit():
-                m = int(per[1:])
-            elif per[:4].isdigit() and len(per) >= 7 and per[5:7].isdigit():   # 2026-03
-                m = int(per[5:7])
+            if per[:4].isdigit() and len(per) >= 7 and per[5:7].isdigit():      # 2026-03
+                per = f"M{int(per[5:7])}"
             elif per in MONTHS_FR:
-                m = MONTHS_FR[per]
-            if m:
-                per = "T" + str((m - 1) // 3 + 1)
-            if per not in ("T1", "T2", "T3", "T4"):
+                per = f"M{MONTHS_FR[per]}"
+            elif per in ("AN", "ANNEE", "ANNÉE", "ANNUEL", "YEAR") or per == str(ur.get("year")):
+                per = "AN"
+            elif re.fullmatch(r"M0\d", per):
+                per = "M" + per[2:]
+            if per not in PERIODS:
                 continue
             qs.append(UrssafQuarter(per, q.get("category", "UNKNOWN") or "UNKNOWN", _num(q.get("amount", 0) or 0)))
         doc.urssaf = UrssafRecap(int(ur.get("year", 0) or 0), ur.get("versement_liberatoire"), qs)
     return doc
 
 
+PERIODS = {f"T{i}" for i in range(1, 5)} | {f"M{i}" for i in range(1, 13)} | {"AN"}
 MONTHS_FR = {n: i + 1 for i, n in enumerate(["JANVIER", "FEVRIER", "MARS", "AVRIL", "MAI", "JUIN", "JUILLET", "AOUT", "SEPTEMBRE", "OCTOBRE", "NOVEMBRE", "DECEMBRE"])}
 MONTHS_FR.update({"FÉVRIER": 2, "AOÛT": 8, "DÉCEMBRE": 12})

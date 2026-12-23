@@ -79,6 +79,9 @@ class Result:
                 "activity": self.activity, "activity_source": self.activity_source, "documents": self.documents}
 
 
+MONTHS = ("janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre")
+
+
 def quarter(date: str) -> str | None:
     """'2026-08-30' -> 'T3'; None when the month cannot be read (the caller then compares the year only)."""
     m = re.match(r"^\d{4}-(\d{1,2})", date or "")
@@ -166,14 +169,49 @@ def _merge_recaps(docs: list[Document], year: int, default_cat: str) -> tuple:
         for q in r.quarters:
             key = (q.quarter, q.category)
             if key in amounts and abs(amounts[key] - q.amount) >= TOL:
-                flags.append(f"URSSAF {q.quarter} ({CAT_LABEL.get(q.category, q.category)}) : deux montants différents dans vos documents, "
+                flags.append(f"URSSAF {_period_label(q.quarter)} ({CAT_LABEL.get(q.category, q.category)}) : deux montants différents dans vos documents, "
                              f"{_eur(amounts[key])} et {_eur(q.amount)} ; {_eur(amounts[key])} retenu, à vérifier.")
                 continue
             amounts.setdefault(key, q.amount)
+    amounts, more = _by_quarter(amounts)
+    flags += more
     vls = [r.versement_liberatoire for r in same if r.versement_liberatoire is not None]
     vl = True if any(vls) else (False if vls else None)
     merged = UrssafRecap(year, vl, [UrssafQuarter(q, c, a) for (q, c), a in sorted(amounts.items())])
     return merged, flags
+
+
+def _period_label(period: str) -> str:
+    return "total annuel" if period == "AN" else MONTHS[int(period[1:]) - 1] if period[0] == "M" else period
+
+
+def _by_quarter(amounts: dict) -> tuple[dict, list[str]]:
+    """{(T1..T4, category): amount} from what was declared by quarter, by month or for the year. Months add up to
+    their quarter; a quarter declared as such wins over its months. The yearly total of an attestation stays ("AN")
+    when it is all there is, or when it contradicts the periods."""
+    out: dict = {}
+    months: dict = defaultdict(float)
+    for (period, cat), amount in amounts.items():
+        if period[0] == "M":
+            months[(f"T{(int(period[1:]) - 1) // 3 + 1}", cat)] += amount
+        elif period != "AN":
+            out[(period, cat)] = amount
+    for key, amount in months.items():
+        out.setdefault(key, round(amount, 2))
+    flags = []
+    for (period, cat), yearly in amounts.items():
+        if period != "AN":
+            continue
+        periods = [a for (_, c), a in out.items() if c == cat]
+        if not periods:
+            out[("AN", cat)] = yearly
+        elif abs(sum(periods) - yearly) >= 1:
+            flags.append(f"URSSAF ({CAT_LABEL.get(cat, cat)}) : {_eur(yearly)} pour l'année sur votre attestation, {_eur(sum(periods))} en additionnant vos déclarations. "
+                         "Il manque peut-être une déclaration : à vérifier.")
+            for key in [k for k in out if k[1] == cat]:
+                del out[key]
+            out[("AN", cat)] = yearly
+    return out, flags
 
 
 def _majority_activity(docs: list[Document]) -> str:
@@ -438,7 +476,7 @@ def compute(docs: list[Document], year: int, activity: str | None = None, vl: bo
             pay_date, inferred = line.date, False
         else:
             line = None
-            pay_date, inferred = inv.date, True
+            pay_date, inferred = (inv.paid_date, False) if is_iso_day(inv.paid_date) else (inv.date, True)
             if not is_iso_day(pay_date):     # no statement to date it, and the invoice date could not be read
                 undated = True
                 res.flags.append(f"{inv.number} : date « {pay_date or 'absente'} » non reconnue ; comptée en {year}, à confirmer.")
@@ -486,11 +524,11 @@ def compute(docs: list[Document], year: int, activity: str | None = None, vl: bo
             if abs(amt) < 0.005:
                 continue
             res.receipts.append(Receipt(pay_date, amt, cat,
-                                        f"{'avoir' if sign < 0 else 'facture'} {inv.number} · {'date facture' if inferred else 'virement ' + pay_date}",
+                                        f"{'avoir' if sign < 0 else 'facture'} {inv.number} · {'date facture' if inferred else ('virement ' if have_bank else 'payée le ') + pay_date}",
                                         inferred))
         if inv.vat_rate:
             res.flags.append(f"{inv.number} : TVA {inv.vat_rate:.0f} % retirée, montant HT retenu.")
-    if invoices and not have_bank:
+    if any(r.inferred_date for r in res.receipts):
         res.flags.append("Aucun relevé bancaire : encaissement supposé à la date de facture. Ajoutez vos relevés pour vérifier.")
 
     # 2. bank credits not explained by an invoice
@@ -546,7 +584,7 @@ def compute(docs: list[Document], year: int, activity: str | None = None, vl: bo
 
     # 4. compare with URSSAF
     if recap and recap.year == year:
-        inferred = any(r.inferred_date for r in res.receipts)
+        inferred = any(r.inferred_date for r in res.receipts) or any(q.quarter == "AN" for q in recap.quarters)     # only the year can be compared
         decl_q, decl_tot = defaultdict(float), defaultdict(float)
         for q in recap.quarters:
             decl_q[(q.quarter, q.category)] += q.amount
