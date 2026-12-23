@@ -11,7 +11,8 @@ On a page with a Débit / Crédit table header, StatementReader rewrites each mo
   that straddles New Year puts each receipt in the right year;
 - label lines printed under a movement (often the invoice number) join its label.
 
-Any other page comes back exactly as pypdf's plain mode gives it. sides() reads the tags back after the model call.
+Any other page comes back exactly as pypdf's plain mode gives it. When every movement of a statement was rewritten,
+statement_reader.py needs no model; otherwise sides() reads the tags back after the model call.
 No model, no network. Tests: pipeline/test_statement_columns.py.
 """
 from __future__ import annotations

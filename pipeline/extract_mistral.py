@@ -1,13 +1,17 @@
-"""Production extractor: one Mistral call per document, JSON output matching schema.Document.
+"""Production extractor: at most one Mistral call per document, JSON output matching schema.Document.
 
-Needs MISTRAL_API_KEY in the environment. Text is pulled from the PDF with pypdf; a PDF without a text layer
-(scan, photo) is flagged by the CLI and OCR'd by the app through ocr_pdf() (Mistral OCR, cloud only).
+Two kinds of PDF need no model and are read by code alone: a Factur-X invoice (facturx.py) and a statement whose columns
+or running balance prove every movement (statement_reader.py). For the others, text is pulled from the PDF with
+pypdf and sent to the model, which needs MISTRAL_API_KEY in the environment; a PDF without a text layer (scan, photo)
+goes through ocr_pdf() first (Mistral OCR, cloud only). Whatever the reader, checks.py compares the answer with the text.
+Requests go to Mistral's EU endpoint: https://docs.mistral.ai (api.eu.mistral.ai), IMPIA_LLM_URL / IMPIA_OCR_URL to change it.
 Cost control: mistral-small by default, temperature 0, one retry on invalid JSON.
 Time budget: the app calls set_deadline() per request so retries never outlive the hosting limit.
 """
 from __future__ import annotations
 import contextvars, io, json, os, re, time, urllib.error, urllib.request
 from pypdf import PdfReader
+from . import facturx, statement_reader
 from .checks import check
 from .schema import Document, document_from_dict
 from .statement_columns import StatementReader, fix_directions
@@ -15,7 +19,7 @@ from .statement_columns import StatementReader, fix_directions
 MODEL = os.environ.get("IMPIA_MISTRAL_MODEL", "mistral-small-latest")
 # Any OpenAI-compatible chat endpoint works: Mistral's API by default, or a local Ollama
 # (IMPIA_LLM_URL=http://localhost:11434/v1/chat/completions, IMPIA_MISTRAL_MODEL=mistral, no key needed).
-URL = os.environ.get("IMPIA_LLM_URL", "https://api.mistral.ai/v1/chat/completions")
+URL = os.environ.get("IMPIA_LLM_URL", "https://api.eu.mistral.ai/v1/chat/completions")
 MIN_TEXT_CHARS = 40   # below this, a PDF has no usable text layer (scan, photo)
 
 
@@ -131,11 +135,11 @@ def normalise_amounts(text: str) -> str:
     return _AMOUNT.sub(_rewrite, text)
 
 
-OCR_URL = os.environ.get("IMPIA_OCR_URL", "https://api.mistral.ai/v1/ocr")
+OCR_URL = os.environ.get("IMPIA_OCR_URL", "https://api.eu.mistral.ai/v1/ocr")
 OCR_MODEL = os.environ.get("IMPIA_OCR_MODEL", "mistral-ocr-latest")
 MAX_OCR_PAGES = 20            # OCR is billed per page: never send more than this, whatever the file claims
-MAX_OUTPUT_TOKENS = 4000
-MAX_PROMPT_CHARS = 12000     # document text sent to the model; the app warns the user when a document is longer      # a 50-line statement needs far less; bounds the output bill and the parse
+MAX_OUTPUT_TOKENS = 4000     # a 50-line statement needs far less; bounds the output bill and the parse
+MAX_PROMPT_CHARS = 12000     # document text sent to the model; a longer document gets a note that says how much was read
 
 
 def ocr_pdf(data: bytes, n_pages: int | None = None) -> str:
@@ -206,6 +210,9 @@ def extract(path: str) -> Document:
     if cached is not None:
         return document_from_dict(cached, path)
     text = pdf_text(path)
+    embedded = facturx.read(PdfReader(path), path)
+    if embedded:
+        return check(embedded, text)
     ocr_used = False
     if len(text.strip()) < MIN_TEXT_CHARS and os.environ.get("MISTRAL_API_KEY"):   # same path as the app: OCR for scans
         with open(path, "rb") as f:
@@ -221,8 +228,12 @@ def extract(path: str) -> Document:
 
 
 def extract_from_text(text: str, name: str) -> Document:
-    """The model call on already-extracted text (the app receives bytes and never touches the disk)."""
+    """A Document from already-extracted text (the app receives bytes and never touches the disk): by code when the
+    statement's columns say everything, by the model otherwise."""
     name = name[:200]
+    statement = statement_reader.read(text, name)
+    if statement:
+        return check(statement, text)
     if len(text.strip()) < MIN_TEXT_CHARS:
         d = Document(file=name, doc_type="other", confidence=0.0)
         d.notes.append("PDF sans texte (scan ?) : OCR nécessaire")
@@ -245,6 +256,9 @@ def extract_from_text(text: str, name: str) -> Document:
     if doc.doc_type != "urssaf_recap":
         doc.urssaf = None
     _fix_bank_signs(doc, text)
+    if len(text) > MAX_PROMPT_CHARS:
+        doc.notes.append(f"Document long : seul le début a été lu ({100 * MAX_PROMPT_CHARS // len(text)} %). "
+                         "Pour un relevé annuel, préférez l'export CSV de votre banque.")
     return check(doc, text)          # the whole text, not only the part the model was given: what was cut off shows up as unread
 
 

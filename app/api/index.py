@@ -31,8 +31,9 @@ from pydantic import BaseModel, Field, ValidationError
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-from pipeline import rules, report, extract_csv, extract_xlsx, extract_mistral        # noqa: E402
-from pipeline.extract_mistral import ModelUnavailable, MIN_TEXT_CHARS, MAX_OCR_PAGES, MAX_PROMPT_CHARS   # noqa: E402
+from pipeline import rules, report, extract_csv, extract_xlsx, extract_mistral, facturx        # noqa: E402
+from pipeline.checks import check                                       # noqa: E402
+from pipeline.extract_mistral import ModelUnavailable, MIN_TEXT_CHARS, MAX_OCR_PAGES   # noqa: E402
 import logging, pypdf.filters   # noqa: E402
 logging.getLogger("pypdf").setLevel(logging.ERROR)        # pypdf warnings name fonts and objects, never content; the logs stay ours
 pypdf.filters.ZLIB_MAX_OUTPUT_LENGTH = 2_000_000           # one content stream above 2 MB decompressed is not an invoice: refuse instead of chewing CPU
@@ -43,7 +44,7 @@ MAX_BYTES = 4 * 1024 * 1024          # Vercel refuses request bodies above 4.5 M
 MAX_DOCS = 20
 MAX_COMPUTE_BYTES = 2 * 1024 * 1024
 MAX_PAGES = 100                      # per PDF; a year of monthly statements fits, a 45,000-page file does not
-MAX_TEXT_CHARS = 20_000              # stop extracting text here: the model reads MAX_PROMPT_CHARS at most
+PAGES_BUDGET_S = 20                  # text extraction is pure Python: stop there and say how many pages were read
 EXTRACTOR = os.environ.get("IMPIA_EXTRACTOR", "mistral")   # "baseline" is for tests only
 ON_VERCEL = bool(os.environ.get("VERCEL"))
 TRUST_PROXY = ON_VERCEL or os.environ.get("IMPIA_TRUST_PROXY") == "1"      # when X-Forwarded-For can be believed
@@ -160,7 +161,8 @@ class Refused(Exception):
 
 
 def _read_document(data: bytes, name: str):
-    """Worker thread: CSV reader, or PDF text layer (OCR for scans) then the extractor. Raises Refused / ModelUnavailable."""
+    """Worker thread: CSV reader, or PDF: embedded Factur-X data, else its text layer (OCR for scans) then the extractor.
+    Raises Refused / ModelUnavailable."""
     extract_mistral.set_deadline(REQUEST_BUDGET_S)
     if name.lower().endswith((".csv", ".xlsx")):
         excel = name.lower().endswith(".xlsx")
@@ -181,19 +183,21 @@ def _read_document(data: bytes, name: str):
         raise Refused(422, "Document illisible (fichier corrompu ou protégé).", "unreadable") from ex
     if n_pages > MAX_PAGES:
         raise Refused(422, f"Document de {n_pages} pages : {MAX_PAGES} pages au maximum par fichier. Découpez-le, ou préférez l'export CSV de votre banque.", "pages")
-    parts, total, read = [], 0, 0
+    parts, started = [], time.monotonic()
     columns = StatementReader()
     # the baseline extractor (tests only) parses pypdf's plain text
     page_text = (lambda p: p.extract_text() or "") if EXTRACTOR == "baseline" else columns.page_text
     try:
-        for page in reader.pages:            # text extraction is pure Python: stop as soon as the model has more than it can read
+        for page in reader.pages:
             parts.append(page_text(page))
-            total += len(parts[-1]); read += 1
-            if total >= MAX_TEXT_CHARS:
+            if time.monotonic() - started > PAGES_BUDGET_S:
                 break
     except Exception as ex:
         raise Refused(422, "Document illisible (fichier corrompu ou protégé).", "unreadable") from ex
     text = "\n".join(parts)
+    invoice = facturx.read(reader, name)
+    if invoice:                              # the invoice carries its own figures: compared with the printed text, no model
+        return check(invoice, extract_mistral.normalise_amounts(text))
     ocr_used = False
     if len(text.strip()) < MIN_TEXT_CHARS:
         # scan or photo: OCR through Mistral when a key exists, otherwise tell the user
@@ -210,9 +214,8 @@ def _read_document(data: bytes, name: str):
         doc = extract_mistral.extract_from_text(extract_mistral.normalise_amounts(text), name)
     if ocr_used:
         doc.notes.append("Document lu par OCR (scan ou photo) : vérifiez chaque montant avec l'original.")
-    if total > MAX_PROMPT_CHARS:
-        doc.notes.append(f"Document long ({n_pages} pages) : seules les premières pages ont été lues ({read} sur {n_pages}). "
-                         "Pour un relevé annuel, préférez l'export CSV de votre banque.")
+    if len(parts) < n_pages:
+        doc.notes.append(f"Document long : {len(parts)} page{'s' if len(parts) > 1 else ''} sur {n_pages} lue{'s' if len(parts) > 1 else ''}. Découpez-le, ou préférez l'export CSV de votre banque.")
     return doc
 
 

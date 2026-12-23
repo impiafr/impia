@@ -14,6 +14,7 @@ means « this figure is not in your document » and not « this figure is writte
 from __future__ import annotations
 import re
 from collections import Counter
+from dataclasses import dataclass, field
 from .dates import FR_MONTHS, fold, is_iso_day, parse_date
 from .fr import eur, fr_date, plural
 from .schema import Document
@@ -187,41 +188,68 @@ def printed_balances(text: str) -> tuple[float, float] | None:
     return None
 
 
-_ROW_DATE = re.compile(r"(?:\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[/.\-]\d{1,2}(?:[/.\-](?:\d{4}|\d{2}))?|\d{1,2}(?:er)? [a-z]{3,9}\.?(?: \d{4})?)(?![\d,])")
-_MONEY = re.compile(r"(?<![\d.,/\-])([-−+] ?)?((?:\d{1,3}(?:[ \u00a0\u202f.,'’]\d{3})+|\d+)[.,]\d{2})(?![\d/]|[.,]\d)")
-_NOT_A_ROW = re.compile(r"[\s|]*(?:(?:ancien|nouveau) solde|solde|total|totaux|sous-total|report|balance|page)\b")
+_ROW_DATE = re.compile(r"(?:\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[/.\-]\d{1,2}(?:[/.\-](?:\d{4}|\d{2}))?|\d{1,2}(?:er)? [^\W\d_]{3,9}\.?(?: \d{4})?)(?![\d,])")
+_MONEY = re.compile(r"(?<![\d.,/\-])([-−+] ?)?((?:\d{1,3}(?:[ \u00a0\u202f.,'’]\d{3})+|\d+)[.,]\d{2})(?![\d/]|[.,]\d)(?: ?(?:€|EUR\b))?(?: \[(débit|crédit)\])?")
+# « TOTAL DES OPERATIONS » but not a card payment at « TOTAL ACCESS », « Page 2/3 » but not a client called « PAGE BLANCHE »
+_NOT_A_ROW = re.compile(r"[\s|]*(?:(?:(?:ancien|nouveau) solde|solde|(?:sous-)?totaux|(?:sous-)?total(?! (?:energies?|access|station|direct))|report|balance)\b|page ?\d)")
+_MAX_TRAILING = 3             # label lines printed under the amount; more than that is the foot of a page
 
 
-def printed_rows(text: str) -> list[tuple[str, list[tuple[int, int]]]]:
-    """The movements a statement prints: [(date as printed, [(cents, sign)])]. A row starts at a line that begins with a
-    date and runs to the next one (plain extraction may put the label and the amount on their own lines). Several
-    amounts in a row: the movement and a running balance. sign: -1, +1, or 0 when none is printed."""
-    rows: list = []
+@dataclass
+class Row:
+    """A movement as the statement prints it."""
+    day: str                                                        # as printed: « 05.01 », « 2026-01-05 »
+    amounts: list[tuple[int, int]] = field(default_factory=list)    # (cents, sign): the movement, maybe a running balance. sign: -1, +1, 0 = none printed
+    label: str = ""
+
+
+def printed_rows(text: str) -> list[Row]:
+    """A row starts at a line that begins with a date and runs to the next one: plain extraction may put the label and
+    the amounts on their own lines. Balance and total lines are left out."""
+    rows: list[Row] = []
+    trailing: list[str] = []
+    total_below = False                                             # « Solde final » alone on its line: its amount is on the next one
     for raw in text.splitlines():
-        line = fold(raw.strip(" |*\t"))
+        line = raw.strip(" |*\t")
         if not line:
             continue
         start = _ROW_DATE.match(line)
-        if start:
-            rows.append((start.group(), []))
         rest = line[start.end():].lstrip(" |") if start else line
         value_date = _ROW_DATE.match(rest) if start else None
-        rest = rest[value_date.end():] if value_date else rest
-        if not rows or _NOT_A_ROW.match(rest):                          # « 01/01/2026 Solde initial », not « VIR SOLDE F-12 »
+        rest = rest[value_date.end():].lstrip(" |") if value_date else rest
+        if start:
+            if rows and rows[-1].amounts and len(trailing) <= _MAX_TRAILING:
+                rows[-1].label = " ".join([rows[-1].label, *trailing]).strip()
+            trailing = []
+            if not rest and rows and not rows[-1].amounts and not rows[-1].label:
+                continue                                            # a value date alone on its line
+            rows.append(Row(start.group()))
+        money = list(_MONEY.finditer(rest))
+        if not rows or _NOT_A_ROW.match(fold(rest)):                # « 01/01/2026 Solde initial », not « VIR SOLDE F-12 »
+            total_below = not money
             continue
-        for sign, amount in _MONEY.findall(rest):
-            rows[-1][1].append((int(re.sub(r"\D", "", amount)), 0 if not sign else -1 if sign[0] in "-−" else 1))
-    return [r for r in rows if r[1]]
+        if total_below and money and not start and not _MONEY.sub("", rest).strip():
+            total_below = False
+            continue
+        row, total_below = rows[-1], False
+        words = " ".join(rest[:money[0].start()].replace("|", " ").split()) if money else " ".join(rest.replace("|", " ").split())
+        if row.amounts and not start:
+            trailing.append(words)
+        elif words:
+            row.label = f"{row.label} {words}".strip()
+        for m in money:
+            sign = {"débit": -1, "crédit": 1}.get(m.group(3)) or (0 if not m.group(1) else -1 if m.group(1)[0] in "-−" else 1)
+            row.amounts.append((int(re.sub(r"\D", "", m.group(2))), sign))
+    return [r for r in rows if r.amounts]
 
 
 def _on_row(line, row) -> bool:
     """Same amount and same day as a printed row. A row printed without its year is compared on day and month."""
-    day, amounts = row
-    if _cents(line.amount) not in {c for c, _ in amounts}:
+    if _cents(line.amount) not in {c for c, _ in row.amounts}:
         return False
     if not is_iso_day(line.date):
         return True
-    full, short = printed_dates(day)
+    full, short = printed_dates(row.day)
     return line.date in full if full else (int(line.date[5:7]), int(line.date[8:10])) in short
 
 
@@ -243,23 +271,23 @@ def _check_bank(doc: Document, text: str, printed: Counter, dates) -> tuple[list
             open_rows.append(row)
             continue
         left.remove(hit)
-        used = next(a for a in row[1] if a[0] == _cents(hit.amount))
-        row[1].remove(used)                                            # what stays is a running balance, or a second movement of that day
+        used = next(a for a in row.amounts if a[0] == _cents(hit.amount))
+        row.amounts.remove(used)                                            # what stays is a running balance, or a second movement of that day
         if used[1] and (hit.amount > 0) != (used[1] > 0):
             bad.append(f"Sens contraire au signe imprimé ({say(hit)}) : à vérifier sur l'original.")
     for l in list(left):                                               # several movements under one printed date
         row = next((r for r in rows if _on_row(l, r)), None)
         if row:
             left.remove(l)
-            row[1].remove(next(a for a in row[1] if a[0] == _cents(l.amount)))
+            row.amounts.remove(next(a for a in row.amounts if a[0] == _cents(l.amount)))
     unread = []
-    for day, amounts in open_rows:                                     # right amount, wrong day: the year of a receipt hangs on it
-        moved = next((l for l in left if _cents(l.amount) in {c for c, _ in amounts}), None)
+    for row in open_rows:                                              # right amount, wrong day: the year of a receipt hangs on it
+        moved = next((l for l in left if _cents(l.amount) in {c for c, _ in row.amounts}), None)
         if moved:
             left.remove(moved)
-            bad.append(f"Mouvement de {eur(moved.amount)} lu au {fr_date(moved.date)}, imprimé au {day} : date à vérifier.")
+            bad.append(f"Mouvement de {eur(moved.amount)} lu au {fr_date(moved.date)}, imprimé au {fr_date(row.day)} : date à vérifier.")
         else:
-            unread.append(f"{day} {eur(amounts[0][0] / 100)}")
+            unread.append(f"{fr_date(row.day)} {eur(row.amounts[0][0] / 100)}")
     if not rows:                                                       # no dated row recognised: amounts and dates one by one
         stock = Counter(printed)
         for l in lines:

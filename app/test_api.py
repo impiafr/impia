@@ -170,19 +170,25 @@ class Extract(Base):
 
 
 class Limits(Base):
-    def test_statement_columns_reach_the_model_and_settle_the_direction(self):
-        """A paper-style statement: the reader says which column each amount was in, whatever direction the model answers."""
-        seen = []
-        def wrong_way(messages):
-            seen.append(messages[-1]["content"])
-            return json.dumps({"doc_type": "bank_statement", "bank": {"year": 2026, "lines": [
-                {"date": "2026-01-05", "label": "VIR SEPA PAUL EXEMPLE", "amount": 350.0, "direction": "credit"},
-                {"date": "2026-01-06", "label": "VIR SEPA COOP SUD FACT 2025-034", "amount": 900.0, "direction": "debit"}]}})
-        with mock.patch.object(index, "EXTRACTOR", "mistral"), mock.patch("pipeline.extract_mistral._call", wrong_way):
+    def test_a_statement_with_columns_is_read_without_any_model_call(self):
+        """A paper-style statement: every amount sits under Débit or Crédit and the balances agree, so no text leaves the server."""
+        with mock.patch.object(index, "EXTRACTOR", "mistral"), mock.patch("pipeline.extract_mistral._call") as model:
             r = upload(CASES.parent / "cases_v5" / "21_releve_papier_annee" / "releve_2026-01.pdf")
         self.assertEqual(r.status_code, 200, r.text)
-        self.assertIn("2026-01-05 | 2026-01-05 | VIR SEPA PAUL EXEMPLE LOYER BUREAU JANVIER | 350.00 EUR [débit]", seen[0])
-        self.assertEqual([l["amount"] for l in r.json()["document"]["bank"]["lines"]], [-350.0, 900.0])
+        self.assertFalse(model.called)
+        doc = r.json()["document"]
+        self.assertEqual([l["amount"] for l in doc["bank"]["lines"]], [1100.0, -42.9, -350.0, 900.0])
+        self.assertEqual(doc["notes"], [])
+        self.assertIn("Solde recalculé", doc["verified"][-1])
+
+    def test_a_factur_x_invoice_is_read_without_any_model_call(self):
+        from pipeline.test_facturx import facturx_pdf
+        with mock.patch.object(index, "EXTRACTOR", "mistral"), mock.patch("pipeline.extract_mistral._call") as model:
+            r = upload(name="F-2026-012.pdf", data=facturx_pdf())
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertFalse(model.called)
+        inv = r.json()["document"]["invoice"]
+        self.assertEqual((inv["number"], inv["total_ht"], inv["total_ttc"]), ("F-2026-012", 1200.0, 1440.0))
 
     def test_too_many_requests_from_one_client_get_429(self):
         last = None
@@ -361,11 +367,17 @@ class Hardening(Base):
             sent.clear(); extract_mistral.ocr_pdf(b"%PDF-1.4 broken", 500)
             self.assertEqual(len(sent["pages"]), extract_mistral.MAX_OCR_PAGES)
 
-    def test_long_text_pdf_is_read_up_to_the_budget_and_says_so(self):
-        pdf = pages_pdf(40, "\n".join(["Ligne de texte de remplissage pour un relevé très long, montant 12,34 €"] * 50))
-        doc = index._read_document(pdf, "long.pdf")
-        self.assertTrue(any("premières pages" in n for n in doc.notes), doc.notes)
-        self.assertLess(int(next(n for n in doc.notes if "premières pages" in n).split("(")[2].split(" sur")[0]), 40)
+    def test_a_slow_long_pdf_stops_at_the_time_budget_and_says_so(self):
+        pdf = pages_pdf(40, "Ligne de texte de remplissage pour un document très long, montant 12,34 €")
+        with mock.patch.object(index, "PAGES_BUDGET_S", 0):
+            doc = index._read_document(pdf, "long.pdf")
+        self.assertIn("Document long : 1 page sur 40 lue.", " ".join(doc.notes))
+
+    def test_a_document_longer_than_the_prompt_says_how_much_the_model_read(self):
+        text = "Texte sans mouvement ni montant. " * 1000
+        with mock.patch("pipeline.extract_mistral._call", return_value='{"doc_type": "other"}'):
+            doc = index.extract_mistral.extract_from_text(text, "long.pdf")
+        self.assertIn("Document long : seul le début a été lu (36 %)", doc.notes[0])
 
     def test_nan_and_infinity_amounts_are_a_422_not_a_500(self):
         docs = case_08_documents()

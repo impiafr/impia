@@ -55,7 +55,7 @@ class PrintedFigures(unittest.TestCase):
         self.assertTrue({(8, 7), (1, 9)} <= short)
 
     def test_rows_leave_balances_and_totals_out(self):
-        self.assertEqual([r[0] for r in printed_rows(STATEMENT)], ["2026-03-04", "2026-03-09", "2026-03-20"])
+        self.assertEqual([r.day for r in printed_rows(STATEMENT)], ["2026-03-04", "2026-03-09", "2026-03-20"])
 
     def test_a_label_with_the_word_solde_is_still_a_row(self):
         self.assertEqual(len(printed_rows("14/01/2026 VIR M FICTIF SOLDE F-12 3 000,00\n14/01/2026 SOLDE INTERMEDIAIRE 9 000,00")), 1)
@@ -118,7 +118,7 @@ class Statements(unittest.TestCase):
 
     def test_a_skipped_line_is_named_and_the_balance_says_so_too(self):
         d = check(statement(("2026-03-04", 1440), ("2026-03-09", -40)), STATEMENT)
-        self.assertIn("1 ligne du relevé non lue (2026-03-20 1 440,00 €)", d.notes[0])
+        self.assertIn("1 ligne du relevé non lue (20/03/2026 1 440,00 €)", d.notes[0])
         self.assertIn("écart de 1 440,00 €", d.notes[1])
 
     def test_a_line_returned_twice(self):
@@ -127,7 +127,7 @@ class Statements(unittest.TestCase):
 
     def test_right_amount_on_the_wrong_day(self):
         d = check(statement(("2026-03-04", 1440), ("2026-03-09", -40), ("2026-03-04", 1440)), STATEMENT)
-        self.assertEqual(d.notes, ["Mouvement de 1 440,00 € lu au 04/03/2026, imprimé au 2026-03-20 : date à vérifier."])
+        self.assertEqual(d.notes, ["Mouvement de 1 440,00 € lu au 04/03/2026, imprimé au 20/03/2026 : date à vérifier."])
 
     def test_a_misread_amount(self):
         d = check(statement(("2026-03-04", 1410), ("2026-03-09", -40), ("2026-03-20", 1440)), STATEMENT)
