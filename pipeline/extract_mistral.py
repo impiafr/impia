@@ -13,6 +13,7 @@ import contextvars, io, json, os, re, time, urllib.error, urllib.request
 from pypdf import PdfReader
 from . import facturx, statement_reader
 from .checks import check
+from .redact import redact
 from .schema import Document, document_from_dict
 from .statement_columns import StatementReader, fix_directions, without_side_tables
 
@@ -249,7 +250,7 @@ def _ask_model(text: str, name: str) -> Document:
         d.notes.append("PDF sans texte (scan ?) : OCR nécessaire")
         return d
     messages = [{"role": "system", "content": SYSTEM},
-                {"role": "user", "content": f"Nom du fichier : {name}\n\nTEXTE DU DOCUMENT :\n{text[:MAX_PROMPT_CHARS]}"}]
+                {"role": "user", "content": redact(f"Nom du fichier : {name}\n\nTEXTE DU DOCUMENT :\n{text[:MAX_PROMPT_CHARS]}")}]
     raw = _call(messages)
     try:
         data = json.loads(raw)

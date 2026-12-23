@@ -13,7 +13,7 @@ Why the body is read by hand: a multipart upload goes through Starlette's Upload
 1 MB to a temporary file on disk. Reading request.stream() keeps "no file is ever written" true and checkable here.
 """
 from __future__ import annotations
-import io, os, sys, time
+import base64, hashlib, hmac, io, os, sys, time
 from collections import defaultdict, deque
 from pathlib import Path
 from typing import Optional
@@ -47,6 +47,7 @@ MAX_PAGES = 100                      # per PDF; a year of monthly statements fit
 PAGES_BUDGET_S = 20                  # text extraction is pure Python: stop there and say how many pages were read
 EXTRACTOR = os.environ.get("IMPIA_EXTRACTOR", "mistral")   # "baseline" is for tests only
 ON_VERCEL = bool(os.environ.get("VERCEL"))
+VERSION = os.environ.get("VERCEL_GIT_COMMIT_SHA", "")[:7] or "local"       # printed on the page: a tester can say which one they used
 TRUST_PROXY = ON_VERCEL or os.environ.get("IMPIA_TRUST_PROXY") == "1"      # when X-Forwarded-For can be believed
 REQUEST_BUDGET_S = float(os.environ.get("IMPIA_REQUEST_BUDGET_S", "50" if ON_VERCEL else "900"))  # model calls stop before Vercel's 60 s
 ACTIVITY_TEXT = {   # what the form sends -> what rules._activity_category understands
@@ -56,10 +57,22 @@ ACTIVITY_TEXT = {   # what the form sends -> what rules._activity_category under
     "mixte": "Ventes + prestations de services (activité mixte)",
     "auto": None,                                    # "d'après mes documents": the rules read the activity on the documents
 }
-CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https://impia.fr; font-src 'self'; "
-       "connect-src 'self'; frame-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
-SECURITY_HEADERS = {"X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
-                    "Permissions-Policy": "camera=(), microphone=(), geolocation=()", "Content-Security-Policy": CSP}
+# Everything is refused, then the page gets back exactly what it uses: its own script, styles, fonts and API. The hash is
+# the <style> of the récapitulatif, whose frame inherits this policy. vercel.json repeats these headers for the files the
+# CDN serves; test_security.py compares the two.
+CSP = ("default-src 'none'; script-src 'self'; style-src 'self' 'sha256-" + base64.b64encode(hashlib.sha256(report.CSS.encode()).digest()).decode() + "'; "
+       "img-src 'self'; font-src 'self'; connect-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; "
+       "require-trusted-types-for 'script'; trusted-types recap")
+SECURITY_HEADERS = {
+    "Content-Security-Policy": CSP,
+    "Strict-Transport-Security": "max-age=63072000; includeSubDomains",
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=(), browsing-topics=()",
+    "Cross-Origin-Opener-Policy": "same-origin",
+    "Cross-Origin-Resource-Policy": "same-origin",
+}
 
 app = FastAPI(title="Impia", docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -124,17 +137,29 @@ def _rate_limited(ip: str) -> bool:
     return False
 
 
+def _invites() -> list[str]:
+    """Codes that open the reader during the closed test (IMPIA_INVITES, comma-separated). None set: open to everyone."""
+    return [c.strip() for c in os.environ.get("IMPIA_INVITES", "").split(",") if c.strip()]
+
+
+def _invited(code: str) -> bool:
+    codes = _invites()
+    return not codes or any([hmac.compare_digest(code.encode(), c.encode()) for c in codes])     # a list, not a generator: same time whichever matches
+
+
 @app.middleware("http")
 async def guard(request: Request, call_next):
     path = request.url.path
-    if path.startswith("/api/") and _rate_limited(_client_ip(request)):
-        response = JSONResponse({"error": "Trop de requêtes, réessayez dans une minute.", "reason": "rate"}, status_code=429)
+    if path.startswith("/api/") and request.headers.get("sec-fetch-site") in ("cross-site", "same-site"):
+        response = _err(403, "Requête refusée : ouvrez Impia directement dans votre navigateur.", "origin")
+    elif path.startswith("/api/") and _rate_limited(_client_ip(request)):
+        response = _err(429, "Trop de requêtes, réessayez dans une minute.", "rate")
+    elif path == "/api/extract" and not _invited(request.headers.get("x-impia-invite", "")):
+        response = _err(401, "Impia est en développement : la lecture de documents est ouverte sur invitation. Écrivez à contact@impia.fr pour recevoir un lien.", "invite")
     else:
         response = await call_next(request)
     response.headers.update(SECURITY_HEADERS)
     response.headers["Cache-Control"] = "public, max-age=31536000, immutable" if path.startswith("/fonts/") else "no-store"
-    if path in ("/", "/index.html"):
-        response.headers["X-Frame-Options"] = "DENY"
     return response
 
 
@@ -226,7 +251,7 @@ def health():
     url, token = _counter_env()
     ready = EXTRACTOR == "baseline" or bool(os.environ.get("MISTRAL_API_KEY") or os.environ.get("IMPIA_LLM_URL"))
     return {"status": "ok", "extractor": EXTRACTOR, "model": model, "model_ready": ready, "stores_documents": False,
-            "counters": bool(url and token), "limits": {"files": MAX_DOCS, "bytes": MAX_BYTES}}
+            "counters": bool(url and token), "invite_only": bool(_invites()), "version": VERSION, "limits": {"files": MAX_DOCS, "bytes": MAX_BYTES}}
 
 
 @app.post("/api/extract")

@@ -50,6 +50,7 @@ table{width:100%;border-collapse:collapse;table-layout:fixed;font-size:14px}
 th,td{text-align:left;padding:10px 14px;border-bottom:1px solid var(--line);vertical-align:top}
 th{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);font-weight:500;background:#FBFAFD}
 td.src{overflow-wrap:anywhere}
+th.n{text-align:right}
 td.n{font-family:var(--mono);text-align:right;white-space:nowrap}
 td.empty-row{color:var(--muted);text-align:center;padding:18px}
 tr:last-child td{border-bottom:0}
@@ -210,7 +211,7 @@ def render(result: dict, title: str = "Récapitulatif 2042-C-PRO", generated: st
 <h2>Cases à remplir</h2>{box_html}
 <h2>Points à vérifier avant de déclarer</h2>{flags_html or '<div class="empty">Rien à signaler.</div>'}
 <h2>D'où viennent les montants</h2>
-<div class="tbl"><table><colgroup><col class="c-date"><col><col class="c-cat"><col class="c-amt"></colgroup><thead><tr><th>Encaissé le</th><th>Source</th><th>Catégorie</th><th style="text-align:right">Montant HT</th></tr></thead><tbody>{rows}</tbody></table></div>
+<div class="tbl"><table><colgroup><col class="c-date"><col><col class="c-cat"><col class="c-amt"></colgroup><thead><tr><th>Encaissé le</th><th>Source</th><th>Catégorie</th><th class="n">Montant HT</th></tr></thead><tbody>{rows}</tbody></table></div>
 {documents_section(result.get("documents") or [])}
 {excl_html}
 <footer>IMPIA ne constitue pas un conseil fiscal. Ce récapitulatif est une aide à la vérification : vous restez responsable de votre déclaration. En cas de doute sur votre situation, adressez-vous à votre service des impôts ou à un expert-comptable. Documents analysés puis supprimés ; aucune donnée n'est revendue.</footer>

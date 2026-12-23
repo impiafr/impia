@@ -4,6 +4,9 @@
   var drop=$('drop'),input=$('file'),list=$('files'),go=$('go'),msg=$('msg'),count=$('count'),recap=$('recap'),frame=$('frame');
   var run=0, ctl=null, running=false;
 
+  // an invitation arrives after the # of the link: browsers never send that part to a server. Kept for this tab only.
+  var invite=(location.hash.match(/^#invitation=([\w-]{6,64})$/)||[])[1]||sessionStorage.getItem('invite')||'',version='';
+  if(location.hash){sessionStorage.setItem('invite',invite);history.replaceState(null,'',location.pathname);}
   function say(text,kind){msg.textContent=text||'';msg.className='msg'+(text?' '+kind:'');}
   function fmt(b){return b>1048576?(b/1048576).toFixed(1)+' Mo':Math.round(b/1024)+' Ko'}
   function eur(x){return Math.abs(+x||0).toLocaleString('fr-FR',{minimumFractionDigits:2,maximumFractionDigits:2})+' €'}
@@ -19,19 +22,18 @@
   }
   function recognised(d){return !!(d&&((d.invoice&&(d.doc_type==='invoice'||d.doc_type==='credit_note'))||(d.bank&&d.doc_type==='bank_statement')||d.urssaf))}
   function doubtful(d){return !!d&&typeof d.confidence==='number'&&d.confidence<.6}   // same threshold as the récapitulatif (schema.DOUBTFUL)
+  function el(tag,cls,text){var e=document.createElement(tag);e.className=cls;e.textContent=text;return e;}
+  // the récapitulatif is the only HTML ever injected: escaped by the server, shown in a frame that cannot run a script
+  var recapHtml=window.trustedTypes?trustedTypes.createPolicy('recap',{createHTML:function(s){return s}}):{createHTML:function(s){return s}};
+  function showRecap(html){frame.srcdoc=recapHtml.createHTML(html);recap.style.display=html?'block':'none';}
   function render(){
-    list.innerHTML='';
+    list.textContent='';
     state.files.forEach(function(f){
-      var li=document.createElement('li');
-      li.innerHTML='<span class="n"></span><small></small><span class="st"></span><button type="button" aria-label="Retirer">×</button><span class="d"></span><span class="v"></span><span class="w"></span>';
-      li.querySelector('.n').textContent=f.file.name; li.querySelector('small').textContent=fmt(f.file.size);
-      var st=li.querySelector('.st'),warn=f.status==='ok'&&(!recognised(f.doc)||doubtful(f.doc));
-      st.textContent=f.status==='ok'?(recognised(f.doc)?(warn?'lu · à vérifier':'lu'):'non reconnu'):f.status==='err'?(f.error||'erreur'):f.status==='run'?'lecture…':'en attente';
-      st.className='st '+(f.status==='ok'&&warn?'warn':(f.status||''));
-      li.querySelector('.d').textContent=f.status==='ok'?summary(f.doc):'';
-      li.querySelector('.v').textContent=f.status==='ok'&&f.doc?(f.doc.verified||[]).join(' '):'';
-      var w=li.querySelector('.w');w.textContent=f.status==='ok'?(f.warnings||[]).join(' '):'';w.className=warn?'w':'w note';
-      var rm=li.querySelector('button');rm.disabled=running;
+      var read=f.status==='ok',warn=read&&(!recognised(f.doc)||doubtful(f.doc)),li=el('li','',''),rm=el('button','','×');
+      var st=read?(recognised(f.doc)?(warn?'lu · à vérifier':'lu'):'non reconnu'):f.status==='err'?(f.error||'erreur'):f.status==='run'?'lecture…':'en attente';
+      li.append(el('span','n',f.file.name),el('small','',fmt(f.file.size)),el('span','st '+(warn?'warn':(f.status||'')),st),rm,
+        el('span','d',read?summary(f.doc):''),el('span','v',read&&f.doc?(f.doc.verified||[]).join(' '):''),el('span',warn?'w':'w note',read?(f.warnings||[]).join(' '):''));
+      rm.type='button';rm.setAttribute('aria-label','Retirer '+f.file.name);rm.disabled=running;
       rm.addEventListener('click',function(){var k=state.files.indexOf(f);if(k>-1&&!running){state.files.splice(k,1);render();}});
       list.appendChild(li);
     });
@@ -90,16 +92,18 @@
       var t=setInterval(function(){left--;if(my!==run||left<=0){clearInterval(t);done();return;}say(text+' Reprise dans '+left+' s.','info');},1000);
     });
   }
+  function send(f){return call('/api/extract',{method:'POST',headers:{'Content-Type':f.file.type||'application/octet-stream','X-Impia-Filename':encodeURIComponent(f.file.name),'X-Impia-Invite':invite},body:f.file},120000);}
   async function extractOne(f,my,label){
     f.status='run';render();
-    var res=await call('/api/extract',{method:'POST',headers:{'Content-Type':f.file.type||'application/octet-stream','X-Impia-Filename':encodeURIComponent(f.file.name)},body:f.file},120000);
+    var res=await send(f);
     if(res.aborted||my!==run){f.status='';render();return {stopped:true};}
     if(res.status===429){   // the server's own limit: wait once, then retry this same file
       await pause(60000,my,label+' : trop de requêtes.');
       if(my!==run){f.status='';render();return {stopped:true};}
-      res=await call('/api/extract',{method:'POST',headers:{'Content-Type':f.file.type||'application/octet-stream','X-Impia-Filename':encodeURIComponent(f.file.name)},body:f.file},120000);
+      res=await send(f);
       if(res.aborted||my!==run){f.status='';render();return {stopped:true};}
     }
+    f.reason=res.reason;
     if(!res.ok){f.status='err';f.error=res.error;f.doc=null;f.warnings=[];render();return {failed:true,reason:res.reason};}
     f.status='ok';f.error='';f.doc=res.json.document;f.warnings=res.json.warnings||[];render();return {ok:true};
   }
@@ -114,6 +118,7 @@
       say('Lecture du document '+(k+1)+' sur '+n+' : '+f.file.name,'info');
       var r=await extractOne(f,my,'Document '+(k+1)+' sur '+n);
       if(r.stopped)return;
+      if(r.reason==='invite'){f.status='';stopRun(f.error);return;}     // the same answer awaits every file: say it once
       outages=r.failed&&(r.reason==='model'||r.reason==='timeout')?outages+1:0;
       if(outages>=2){   // the reader is down, not this file: stop instead of failing every remaining file
         var left=n-k-1;
@@ -130,7 +135,7 @@
     if(res.aborted||my!==run)return;
     setRunning(false);
     if(!res.ok){say('Calcul impossible : '+res.error+'.','err');return;}
-    frame.srcdoc=res.json.html;recap.style.display='block';
+    showRecap(res.json.html);
     var result=res.json.result||{},boxes=Object.keys(result.boxes||{}),used=(result.documents||[]).filter(function(d){return d.used}).length;
     if(!boxes.length&&!used)say('Aucun document reconnu comme facture, relevé ou récapitulatif URSSAF : le récapitulatif dit comment chaque fichier a été lu.','err');
     else if(!boxes.length)say('Aucun encaissement de '+state.year+' retenu dans ces documents : vérifiez l’année choisie et celle des pièces. Le récapitulatif liste ce qui a été écarté.','err');
@@ -148,7 +153,7 @@
       body:JSON.stringify({documents:d.json.documents,activity:d.json.activity,vl:d.json.vl,year:d.json.year})},60000);
     if(my!==run)return;
     if(!res.ok){say('Calcul impossible : '+res.error+'.','err');done();return;}
-    frame.srcdoc=res.json.html;recap.style.display='block';
+    showRecap(res.json.html);
     say('Exemple : dossier fictif de '+d.json.documents.length+' documents, activité libérale (BNC) sans versement libératoire, activité lue dans les documents. Vos réponses ci-dessus restent les vôtres ; déposez vos fichiers et cliquez sur « Analyser » pour le remplacer.','info');
     recap.scrollIntoView({behavior:'smooth',block:'start'});done();
   });
@@ -160,9 +165,23 @@
   $('clear').addEventListener('click',function(){
     run++;if(ctl)ctl.abort();setRunning(false);   // an analysis in flight is cancelled, its late answers are ignored
     state.files=[];state.docs=[];state.act='auto';state.vl='non';state.year='2026';pick('act','auto');pick('vl','non');pick('year','2026');tag();
-    input.value='';frame.srcdoc='';frame.style.height='';recap.style.display='none';say('');render();
+    input.value='';showRecap('');frame.style.height='';say('');render();
   });
-  call('/api/health',{method:'GET'},8000).then(function(h){   // a server without a reader model: say what still works before the first file
-    if(h.ok&&h.json&&h.json.model_ready===false&&!state.files.length)say('Le modèle de lecture n’est pas activé sur ce serveur. Les relevés bancaires et les documents dont les montants se recoupent sont lus sans lui ; les autres seront marqués « non lu ».','info');
+  // What helps us fix a reading and nothing about the person: no name, no label, no amount, no date. The user reads it in
+  // their own mail before sending it, and nothing is sent from here.
+  function report(){
+    var lines=state.files.map(function(f,i){
+      var d=f.doc||{},n=d.bank?(d.bank.lines||[]).length+' mouvements':d.invoice?(d.invoice.lines||[]).length+' lignes':d.urssaf?(d.urssaf.quarters||[]).length+' périodes':'';
+      return (i+1)+'. '+f.file.name.split('.').pop().toLowerCase()+', '+fmt(f.file.size)+' : '+(f.status==='ok'?[d.doc_type,n,'confiance '+d.confidence,(d.verified||[]).length?'vérifié':'non vérifié',plural((d.notes||[]).length,'remarque')].filter(Boolean).join(', '):f.status==='err'?'refusé ('+(f.reason||'?')+')':'non lu');
+    });
+    return 'Ce qui ne va pas (décrivez, sans joindre vos documents) :\n\n\n---\nRenseignements techniques, sans nom ni montant :\nVersion '+(version||'?')+', activité '+state.act+', année '+state.year+'\n'+lines.join('\n');
+  }
+  $('problem').addEventListener('click',function(){this.href='mailto:contact@impia.fr?subject='+encodeURIComponent('Impia : un problème de lecture')+'&body='+encodeURIComponent(report());});
+  call('/api/health',{method:'GET'},8000).then(function(h){   // say what this server can do before the first file
+    if(!h.ok||!h.json)return;
+    version=h.json.version||'';$('version').textContent=version?'version '+version:'';
+    if(state.files.length)return;
+    if(h.json.invite_only&&!invite)say('Impia est en développement : la lecture de documents est ouverte sur invitation. Écrivez à contact@impia.fr pour recevoir un lien. L’exemple fonctionne pour tout le monde.','info');
+    else if(h.json.model_ready===false)say('Le modèle de lecture n’est pas activé sur ce serveur. Les relevés bancaires et les documents dont les montants se recoupent sont lus sans lui ; les autres seront marqués « non lu ».','info');
   });
 })();

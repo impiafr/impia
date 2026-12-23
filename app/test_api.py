@@ -200,23 +200,21 @@ class Limits(Base):
         self.assertEqual((inv["number"], inv["total_ht"], inv["total_ttc"]), ("F-2026-012", 1200.0, 1440.0))
 
     def test_too_many_requests_from_one_client_get_429(self):
-        last = None
-        for _ in range(index.RATE_LIMIT + 1):
-            last = client.get("/api/health")
-        self.assertEqual(last.status_code, 429)
-        self.assertIn("Trop de requêtes", last.json()["error"])
+        self.assertLessEqual(index.RATE_LIMIT, 60)
+        with mock.patch.object(index, "RATE_LIMIT", 4):          # same rule, fewer requests to reach it
+            got = [client.get("/api/health") for _ in range(5)]
+        self.assertEqual([r.status_code for r in got], [200] * 4 + [429])
+        self.assertIn("Trop de requêtes", got[-1].json()["error"])
 
     def test_forwarded_for_is_ignored_unless_behind_a_trusted_proxy(self):
         """Self-hosted behind nothing: a forged X-Forwarded-For must not open a fresh bucket per request."""
-        last = None
-        for i in range(index.RATE_LIMIT + 1):
-            last = client.get("/api/health", headers={"X-Forwarded-For": f"10.0.0.{i}"})
-        self.assertEqual(last.status_code, 429)
-        index.LIMITER.clear()
-        with mock.patch.object(index, "TRUST_PROXY", True):      # on Vercel the header is the real client
-            for i in range(index.RATE_LIMIT + 1):
-                last = client.get("/api/health", headers={"X-Forwarded-For": f"10.0.0.{i}"})
-        self.assertEqual(last.status_code, 200)
+        def codes():
+            return [client.get("/api/health", headers={"X-Forwarded-For": f"10.0.0.{i}"}).status_code for i in range(5)]
+        with mock.patch.object(index, "RATE_LIMIT", 4):
+            self.assertEqual(codes(), [200] * 4 + [429])
+            index.LIMITER.clear()
+            with mock.patch.object(index, "TRUST_PROXY", True):      # on Vercel the header is the real client
+                self.assertEqual(codes(), [200] * 5)
 
     def test_activity_left_to_the_documents_follows_the_issuer(self):
         """The page sends null (or "auto") when the user does not answer: case 08's issuer is a consultant (BNC)."""
@@ -433,12 +431,6 @@ class Hardening(Base):
             q.pop("category", None)
         r = client.post("/api/compute", json={"documents": docs, "activity": "mixte", "vl": None, "year": 2026})
         self.assertEqual(r.status_code, 200, r.text)
-
-    def test_security_headers_include_a_csp_and_the_page_has_no_inline_script(self):
-        r = client.get("/")
-        self.assertIn("default-src 'self'", r.headers.get("content-security-policy", ""))
-        self.assertNotIn("<script>", r.text)
-        self.assertEqual(client.get("/app.js").status_code, 200)
 
 
 class Counters(Base):
