@@ -36,6 +36,7 @@ from pipeline.extract_mistral import ModelUnavailable, MIN_TEXT_CHARS, MAX_OCR_P
 import logging, pypdf.filters   # noqa: E402
 logging.getLogger("pypdf").setLevel(logging.ERROR)        # pypdf warnings name fonts and objects, never content; the logs stay ours
 pypdf.filters.ZLIB_MAX_OUTPUT_LENGTH = 2_000_000           # one content stream above 2 MB decompressed is not an invoice: refuse instead of chewing CPU
+from pipeline.statement_columns import StatementReader                  # noqa: E402
 from pipeline.schema import document_from_dict                          # noqa: E402
 
 MAX_BYTES = 4 * 1024 * 1024          # Vercel refuses request bodies above 4.5 MB; the page promises the same limit
@@ -181,9 +182,12 @@ def _read_document(data: bytes, name: str):
     if n_pages > MAX_PAGES:
         raise Refused(422, f"Document de {n_pages} pages : {MAX_PAGES} pages au maximum par fichier. Découpez-le, ou préférez l'export CSV de votre banque.", "pages")
     parts, total, read = [], 0, 0
+    columns = StatementReader()
+    # the baseline extractor (tests only) parses pypdf's plain text
+    page_text = (lambda p: p.extract_text() or "") if EXTRACTOR == "baseline" else columns.page_text
     try:
         for page in reader.pages:            # text extraction is pure Python: stop as soon as the model has more than it can read
-            parts.append(page.extract_text() or "")
+            parts.append(page_text(page))
             total += len(parts[-1]); read += 1
             if total >= MAX_TEXT_CHARS:
                 break

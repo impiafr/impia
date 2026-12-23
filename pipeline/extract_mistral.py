@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextvars, io, json, os, re, time, urllib.error, urllib.request
 from pypdf import PdfReader
 from .schema import Document, document_from_dict
+from .statement_columns import StatementReader, fix_directions
 
 MODEL = os.environ.get("IMPIA_MISTRAL_MODEL", "mistral-small-latest")
 # Any OpenAI-compatible chat endpoint works: Mistral's API by default, or a local Ollama
@@ -55,6 +56,7 @@ Règles :
 - category : "BIC_VENTES" = vente de marchandises / objets / fournitures ; "BIC_SERVICES" = prestation artisanale ou commerciale (main-d'oeuvre, entretien, formation, coaching, développement web...) ; "BNC" = activité libérale (conseil, graphisme, traduction, photographie, rédaction...). Utilise l'activité de l'émetteur quand elle est indiquée. UNKNOWN si vraiment indécidable.
 - Un ticket ou une facture d'achat (le micro-entrepreneur est le CLIENT) est "expense", pas "invoice".
 - Relevé : les lignes "Solde", "Total", "Report" ne sont PAS des mouvements, ne les inclus pas. Une colonne "Débit" = direction "debit", "Crédit" = "credit", quel que soit l'ordre des colonnes.
+- Relevé réécrit "date | date de valeur | libellé | montant [débit]" ou "[crédit]" : une ligne = un mouvement, la première date est la bonne, [débit] / [crédit] donne la direction. Recopie le libellé en entier (il contient souvent le numéro de facture).
 - Facture à plusieurs lignes : amount_ht d'une ligne = son total (quantité × prix unitaire), pas le prix unitaire ; total_ht = le "Sous-total HT" ou "Net à payer" hors TVA du document.
 - Récapitulatif URSSAF : "Prestations de services BNC" ou toute mention BNC -> category "BNC" ; "Ventes de marchandises" -> "BIC_VENTES" ; "Prestations de services (BIC)" -> "BIC_SERVICES". Un historique mensuel donne une ligne par mois ("M1".."M12").
 - Un seul bloc rempli par document : "invoice" pour une facture ou un avoir (et "bank": null, "urssaf": null) ; "bank" pour un relevé de compte ; "urssaf" pour un récapitulatif URSSAF. La mention "Paiement par virement" au bas d'une facture n'est PAS une ligne de relevé.
@@ -164,8 +166,9 @@ def ocr_pdf(data: bytes, n_pages: int | None = None) -> str:
 
 
 def pdf_text(path_or_stream) -> str:
-    """Text layer of a PDF, amounts normalised. Accepts a path or a binary stream (the app passes bytes)."""
-    return normalise_amounts("\n".join((p.extract_text() or "") for p in PdfReader(path_or_stream).pages))
+    """Text layer of a PDF, amounts normalised, Débit / Crédit columns kept. Accepts a path or a binary stream."""
+    reader = StatementReader()
+    return normalise_amounts("\n".join(reader.page_text(p) for p in PdfReader(path_or_stream).pages))
 
 
 def _call(messages: list[dict]) -> str:
@@ -240,7 +243,7 @@ def extract_from_text(text: str, name: str) -> Document:
         doc.invoice = None
     if doc.doc_type != "urssaf_recap":
         doc.urssaf = None
-    _fix_bank_signs(doc)
+    _fix_bank_signs(doc, text)
     return doc
 
 
@@ -249,7 +252,7 @@ import hashlib
 CACHE_DIR = os.path.join(os.path.dirname(__file__), ".cache")
 
 
-PROMPT_VERSION = "4"   # bump when the prompt or normalise_amounts changes what the model reads or must output (not for wording tweaks)
+PROMPT_VERSION = "5"   # bump when the prompt or normalise_amounts changes what the model reads or must output (not for wording tweaks)
 
 
 def _cache_key(path: str) -> str:
@@ -276,11 +279,14 @@ DEBIT_KW = re.compile(r"^(CB|CARTE|PRLV|PRELEVEMENT|PRÉLÈVEMENT|RETRAIT|FRAIS|
 CREDIT_KW = re.compile(r"^(REMISE|ENCAISSEMENT|VERSEMENT|VIR(EMENT)?( SEPA)?( INST(ANTANE)?)? RE[CÇ]U|VIR(EMENT)?( SEPA)? EN VOTRE FAVEUR|VIREMENT DE )", re.I)
 
 
-def _fix_bank_signs(doc: Document) -> None:
-    """The sign of a bank movement is the weakest output of a small model. Strong label keywords win."""
+def _fix_bank_signs(doc: Document, text: str = "") -> None:
+    """The sign of a bank movement is the weakest output of a small model. The printed column wins, then strong label keywords."""
     if not doc.bank:
         return
+    settled = {id(l) for l in fix_directions(doc.bank.lines, text)}
     for l in doc.bank.lines:
+        if id(l) in settled:
+            continue
         if DEBIT_KW.search(l.label) and l.amount > 0:
             l.amount = -l.amount
             doc.notes.append(f"{l.date} « {l.label} » : forcé en débit (mot-clé)")

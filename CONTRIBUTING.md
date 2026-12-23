@@ -2,7 +2,7 @@
 
 Merci. Trois règles avant tout :
 
-1. **Aucune donnée réelle.** Ni facture, ni relevé, ni nom, ni SIRET réels, même « anonymisés ». Pour reproduire un cas, ajoutez un cas synthétique dans un générateur de `testset/` (`generate_v2.py` factures et relevés, `generate_v3.py` mises en page d'outils réels, `generate_v4.py` exports CSV de banque) avec des valeurs attendues.
+1. **Aucune donnée réelle.** Ni facture, ni relevé, ni nom, ni SIRET réels, même « anonymisés ». Pour reproduire un cas, ajoutez un cas synthétique dans un générateur de `testset/` (`generate_v2.py` factures et relevés, `generate_v3.py` mises en page d'outils réels, `generate_v4.py` exports CSV de banque, `generate_v5.py` relevés PDF à colonnes Débit / Crédit) avec des valeurs attendues.
 2. **Pas de conseil fiscal.** Le code calcule et signale. Une règle qui dit « vous devriez opter pour… » ne sera pas acceptée.
 3. **Chaque règle cite sa source** (lien impots.gouv.fr, BOFiP ou URSSAF, et la campagne concernée) dans un commentaire ou dans `pipeline/README.md`.
 

@@ -170,6 +170,20 @@ class Extract(Base):
 
 
 class Limits(Base):
+    def test_statement_columns_reach_the_model_and_settle_the_direction(self):
+        """A paper-style statement: the reader says which column each amount was in, whatever direction the model answers."""
+        seen = []
+        def wrong_way(messages):
+            seen.append(messages[-1]["content"])
+            return json.dumps({"doc_type": "bank_statement", "bank": {"year": 2026, "lines": [
+                {"date": "2026-01-05", "label": "VIR SEPA PAUL EXEMPLE", "amount": 350.0, "direction": "credit"},
+                {"date": "2026-01-06", "label": "VIR SEPA COOP SUD FACT 2025-034", "amount": 900.0, "direction": "debit"}]}})
+        with mock.patch.object(index, "EXTRACTOR", "mistral"), mock.patch("pipeline.extract_mistral._call", wrong_way):
+            r = upload(CASES.parent / "cases_v5" / "21_releve_papier_annee" / "releve_2026-01.pdf")
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertIn("2026-01-05 | 2026-01-05 | VIR SEPA PAUL EXEMPLE LOYER BUREAU JANVIER | 350.00 EUR [débit]", seen[0])
+        self.assertEqual([l["amount"] for l in r.json()["document"]["bank"]["lines"]], [-350.0, 900.0])
+
     def test_too_many_requests_from_one_client_get_429(self):
         last = None
         for _ in range(index.RATE_LIMIT + 1):

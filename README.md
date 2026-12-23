@@ -66,7 +66,7 @@ python -m pipeline.run --extractor mistral --verbose
 
 Avec l'API Mistral : `export MISTRAL_API_KEY=...` puis `python -m pipeline.run --extractor mistral`.
 
-Le jeu de test ([`testset/`](testset/)) est entièrement synthétique (noms, SIRET, IBAN inventés) : 10 cas qui piègent chacun une erreur classique, puis des dossiers aux mises en page plus réalistes (`cases_v2` à `cases_v4`, dont de vrais formats d'export bancaire reconstitués). Les valeurs attendues sont dans `expected*.md`. Options et détails : [`pipeline/README.md`](pipeline/README.md). L'application web (une page, deux endpoints, rien de stocké) est décrite dans [`app/README.md`](app/README.md).
+Le jeu de test ([`testset/`](testset/)) est entièrement synthétique (noms, SIRET, IBAN inventés) : 10 cas qui piègent chacun une erreur classique, puis des dossiers aux mises en page plus réalistes (`cases_v2` à `cases_v5`, dont des formats d'export bancaire reconstitués et un relevé PDF papier à colonnes Débit / Crédit). Les valeurs attendues sont dans `expected*.md`. Options et détails : [`pipeline/README.md`](pipeline/README.md). L'application web (une page, deux endpoints, rien de stocké) est décrite dans [`app/README.md`](app/README.md).
 
 ## Pourquoi c'est open source
 
