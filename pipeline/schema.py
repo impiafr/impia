@@ -75,7 +75,8 @@ class Document:
     bank: Optional[BankStatement] = None
     urssaf: Optional[UrssafRecap] = None
     confidence: float = 1.0
-    notes: list[str] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)       # what the user has to check
+    verified: list[str] = field(default_factory=list)    # what pipeline/checks.py could confirm against the document
 
     def to_dict(self):
         return asdict(self)
@@ -114,6 +115,7 @@ def document_from_dict(d: dict, file: str = "") -> Document:
         issuer=Issuer(**{k: _txt((d.get("issuer") or {}).get(k, "")) for k in ("name", "activity", "siret")}),
         confidence=_num(d.get("confidence", 0.8), 0.8),
         notes=[_txt(n) for n in (d.get("notes") or [])][:20],
+        verified=[_txt(n) for n in (d.get("verified") or [])][:5],
     )
     if inv:
         if len(inv.get("lines") or []) > MAX_INVOICE_LINES:

@@ -8,6 +8,7 @@ Time budget: the app calls set_deadline() per request so retries never outlive t
 from __future__ import annotations
 import contextvars, io, json, os, re, time, urllib.error, urllib.request
 from pypdf import PdfReader
+from .checks import check
 from .schema import Document, document_from_dict
 from .statement_columns import StatementReader, fix_directions
 
@@ -244,7 +245,7 @@ def extract_from_text(text: str, name: str) -> Document:
     if doc.doc_type != "urssaf_recap":
         doc.urssaf = None
     _fix_bank_signs(doc, text)
-    return doc
+    return check(doc, text)          # the whole text, not only the part the model was given: what was cut off shows up as unread
 
 
 # --- extraction cache: iterate on rules without paying for the model again ---
@@ -252,7 +253,7 @@ import hashlib
 CACHE_DIR = os.path.join(os.path.dirname(__file__), ".cache")
 
 
-PROMPT_VERSION = "5"   # bump when the prompt or normalise_amounts changes what the model reads or must output (not for wording tweaks)
+PROMPT_VERSION = "6"   # bump when the prompt or normalise_amounts changes what the model reads or must output (not for wording tweaks)
 
 
 def _cache_key(path: str) -> str:

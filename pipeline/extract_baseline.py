@@ -4,6 +4,7 @@ without an LLM. It is NOT the production extractor: real documents go through ex
 from __future__ import annotations
 import re
 from pypdf import PdfReader
+from .checks import check
 from .schema import Document, Issuer, Invoice, InvoiceLine, BankStatement, BankLine, UrssafRecap, UrssafQuarter
 
 NUM = r"(-?\d[\d   ]*,\d{2}) ?€"   # pypdf puts each drawn string on its own line
@@ -49,6 +50,10 @@ def extract(path: str) -> Document:
 
 
 def extract_from_text(t: str, name: str) -> Document:
+    return check(_parse(t, name), t)
+
+
+def _parse(t: str, name: str) -> Document:
     iss = _issuer(t)
     doc = Document(file=name, doc_type="other", issuer=iss)
     head = t.split("\n", 3)[1] if "\n" in t else t  # line after the SYNTHÉTIQUE stamp

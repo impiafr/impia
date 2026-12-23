@@ -15,6 +15,7 @@ import re
 from collections import Counter, defaultdict
 from .dates import is_iso_day
 from dataclasses import dataclass, field
+from .fr import eur as _eur, eur_signed as _eur_signed, fr_date as _fr_date, plural as _plural
 from .schema import Document, Invoice, BankLine, UrssafRecap, UrssafQuarter
 
 BOXES = {"BIC_VENTES": ("5KO", "5TA"), "BIC_SERVICES": ("5KP", "5TB"), "BNC": ("5HQ", "5TE")}
@@ -219,25 +220,6 @@ def _activity_category(activity: str) -> str:
     if "prestation" in a or "service" in a:
         return "BIC_SERVICES"
     return "UNKNOWN"
-
-
-def _plural(n: int, word: str) -> str:
-    return f"{n} {word}{'s' if n > 1 else ''}"
-
-
-def _eur(x: float) -> str:
-    """1234.5 -> « 1 234,50 € » (French thousands and decimal marks, as impots.gouv and the banks print them)."""
-    return f"{abs(x):,.2f}".replace(",", " ").replace(".", ",") + " €"
-
-
-def _eur_signed(x: float) -> str:
-    return ("+" if x >= 0 else "-") + _eur(x)
-
-
-def _fr_date(s: str) -> str:
-    """ISO 2026-08-30 -> 30/08/2026; anything else is shown as the document wrote it."""
-    m = re.match(r"^(\d{4})-(\d{2})-(\d{2})", s or "")
-    return f"{m.group(3)}/{m.group(2)}/{m.group(1)}" if m else (s or "date non lue")
 
 
 def _dedupe_invoices(docs: list[Document]) -> tuple[list[Document], list[tuple[str, int]]]:
