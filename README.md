@@ -9,10 +9,10 @@
 
 <p align="center">
   <a href="https://github.com/impiafr/impia/actions/workflows/tests.yml"><img src="https://github.com/impiafr/impia/actions/workflows/tests.yml/badge.svg" alt="tests"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/licence-AGPL--3.0-6B4EFF" alt="licence AGPL-3.0"></a>
-  <img src="https://img.shields.io/badge/python-3.11%2B-141320" alt="Python 3.11+">
-  <img src="https://img.shields.io/badge/statut-en%20d%C3%A9veloppement-C9790A" alt="statut : en développement">
-  <a href="https://impia.fr"><img src="https://img.shields.io/badge/site-impia.fr-1E9D63" alt="impia.fr"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/licence-AGPL--3.0-000000?labelColor=595959" alt="licence AGPL-3.0"></a>
+  <img src="https://img.shields.io/badge/python-3.11%2B-000000?labelColor=595959" alt="Python 3.11+">
+  <img src="https://img.shields.io/badge/statut-en%20d%C3%A9veloppement-000000?labelColor=595959" alt="statut : en développement">
+  <a href="https://impia.fr"><img src="https://img.shields.io/badge/site-impia.fr-000000?labelColor=595959" alt="impia.fr"></a>
 </p>
 
 <p align="center">
@@ -27,7 +27,7 @@
 - **Signale** ce qui ne colle pas : versement libératoire dans la mauvaise case, montant TTC au lieu de HT, facture de décembre payée en janvier, avoir non déduit, écart avec vos déclarations URSSAF.
 - **Montre ses sources** : chaque euro du résultat renvoie à un document et à une date.
 
-Impia ne déclare rien à votre place et **ne constitue pas un conseil fiscal** : vous vérifiez, puis vous déclarez vous-même sur impots.gouv.fr. État : **en développement**, bêta privée début 2027.
+Impia ne déclare rien à votre place et **ne constitue pas un conseil fiscal** : vous vérifiez, puis vous déclarez vous-même sur impots.gouv.fr. État : **en développement**, pas encore ouvert au public.
 
 ## Comment ça marche
 
@@ -89,7 +89,7 @@ Impia est un outil d'aide à la vérification fourni « en l'état », sans gara
 <details>
 <summary><b>English summary</b></summary>
 <br>
-Impia checks a French micro-entrepreneur's income-tax return (form 2042-C-PRO) from their own invoices, credit notes, bank statements or exports (PDF, CSV, Excel) and URSSAF documents. Cash basis, VAT excluded, category → box mapping, versement libératoire handling, quarter-by-quarter URSSAF reconciliation, and a full audit trail: every euro points back to a document and a date. The rules engine is plain Python with no language model; the model only reads documents, locally through Ollama or through Mistral's API. In development, private beta early 2027. Not tax advice. AGPL-3.0.
+Impia checks a French micro-entrepreneur's income-tax return (form 2042-C-PRO) from their own invoices, credit notes, bank statements or exports (PDF, CSV, Excel) and URSSAF documents. Cash basis, VAT excluded, category → box mapping, versement libératoire handling, quarter-by-quarter URSSAF reconciliation, and a full audit trail: every euro points back to a document and a date. The rules engine is plain Python with no language model; the model only reads documents, locally through Ollama or through Mistral's API. In development, not yet open to the public. Not tax advice. AGPL-3.0.
 </details>
 
 ---
