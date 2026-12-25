@@ -1,7 +1,7 @@
 """Seam: the HTTP API (FastAPI TestClient). Run from impia/: python -m unittest app.test_api
 Extraction is exercised with the deterministic test extractor (IMPIA_EXTRACTOR=baseline) so the tests need no model.
 Needs httpx and reportlab (requirements-dev.txt)."""
-import io, json, os, tempfile, time, unittest
+import io, json, os, tempfile, threading, time, unittest
 from pathlib import Path
 from unittest import mock
 from urllib.parse import quote
@@ -11,7 +11,7 @@ os.environ.pop("MISTRAL_API_KEY", None)        # the OCR path is exercised with 
 from fastapi.testclient import TestClient
 from app.api import index
 from app.api.index import app
-from pipeline.extract_mistral import ModelUnavailable
+from pipeline.extract_mistral import ModelUnavailable, NotRead, SeveralInvoices
 from pipeline.schema import Document
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -46,7 +46,7 @@ class Health(Base):
         r = client.get("/api/health")
         self.assertEqual(r.status_code, 200)
         self.assertEqual(r.json()["extractor"], "baseline")
-        self.assertEqual(r.json()["limits"], {"files": 20, "bytes": index.MAX_BYTES})
+        self.assertEqual(r.json()["limits"], {"files": 40, "bytes": index.MAX_BYTES})
         self.assertEqual(r.headers.get("cache-control"), "no-store")
         self.assertEqual(r.headers.get("x-content-type-options"), "nosniff")
 
@@ -149,6 +149,46 @@ class Extract(Base):
         self.assertEqual(r.json()["reason"], "unreadable")
         self.assertNotIn("Error", r.json()["error"])          # no Python exception name shown to the user
 
+    def test_a_file_cut_inside_its_index_is_refused_not_read_for_ever(self):
+        """CVE-2026-113794 and CVE-2026-119203: pypdf loops on these two. In a thread, so that a regression fails instead of hanging."""
+        head = (b"%PDF-1.4\n1 0 obj\n<</Type/Catalog/Pages 2 0 R>>\nendobj\n2 0 obj\n<</Type/Pages/Kids[3 0 R]/Count 1>>\nendobj\n"
+                b"3 0 obj\n<</Type/Page/Parent 2 0 R>>\nendobj\n")
+        head += b"startxref\n%d\n%%%%EOF\n" % (len(head) + 20)
+        for end in (b"xref\n0 9\n0000000000 65535 f \r\n0000000009 00000 n", b"xref\n0 0\n0 0 0 0 0 0"):
+            got = []
+            with mock.patch.object(index, "FILE_BUDGET_S", 0.3):
+                reading = threading.Thread(target=lambda: got.append(upload(name="coupe.pdf", data=head + end).json()["reason"]), daemon=True)
+                reading.start(); reading.join(10)
+            self.assertEqual(got, ["unreadable"], end)
+
+    def test_what_a_cut_web_pdf_has_lost_is_said(self):
+        """A PDF prepared for the web has an index and an end mark at its beginning: cut after them it still opens, with fewer pages."""
+        def page(n):
+            text = b"BT /F1 9 Tf 40 800 Td (Page %d du contrat fictif, sans montant ni mouvement a relever) Tj ET" % n
+            return (b"%d 0 obj\n<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Resources<</Font<</F1 3 0 R>>>>/Contents %d 0 R>>\nendobj\n"
+                    b"%d 0 obj\n<</Length %d>>\nstream\n%b\nendstream\nendobj\n" % (2 * n + 2, 2 * n + 3, 2 * n + 3, len(text), text))
+        head = (b"%PDF-1.5\n1 0 obj\n<</Type/Catalog/Pages 2 0 R>>\nendobj\n2 0 obj\n<</Type/Pages/Kids[4 0 R 6 0 R 8 0 R]/Count 3>>\nendobj\n"
+                b"3 0 obj\n<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>\nendobj\n"
+                b"xref\n0 1\n0000000000 65535 f \ntrailer\n<</Size 10/Root 1 0 R>>\nstartxref\n0\n%%EOF\n")
+        whole = head + page(1) + page(2) + page(3)
+        self.assertNotIn("Document lu en partie", " ".join(upload(name="contrat.pdf", data=whole).json()["warnings"]))
+        self.assertIn("Document lu en partie : il manque 2 pages sur 3 (fichier incomplet).", upload(name="contrat.pdf", data=head + page(1)).json()["warnings"][0])
+        r = upload(name="contrat.pdf", data=whole[:-60])
+        self.assertEqual((r.status_code, r.json()["reason"]), (422, "unreadable"))
+        self.assertIn("Téléchargez-le à nouveau", r.json()["error"])
+
+    def test_a_protected_pdf_is_refused_with_the_way_out(self):
+        from pypdf.errors import DependencyError
+        from reportlab.lib.pdfencrypt import StandardEncryption
+        from reportlab.pdfgen import canvas
+        buf = io.BytesIO(); c = canvas.Canvas(buf, encrypt=StandardEncryption("motdepasse", strength=128)); c.drawString(40, 800, "Relevé"); c.save()
+        answers = [upload(name="releve.pdf", data=buf.getvalue())]
+        with mock.patch("pypdf.PdfReader", side_effect=DependencyError("cryptography")):          # AES, which pypdf alone cannot open
+            answers.append(upload(name="releve.pdf", data=buf.getvalue()))
+        for r in answers:
+            self.assertEqual((r.status_code, r.json()["reason"]), (422, "protected"))
+            self.assertIn("Imprimer", r.json()["error"])
+
     def test_uploads_stay_in_memory_even_above_one_megabyte(self):
         """The privacy promise: no temporary file, whatever the size. Any temp-file creation would blow up this request."""
         two_mb = b"%PDF-1.4 " + b"0" * (2 * 1024 * 1024)
@@ -168,6 +208,15 @@ class Extract(Base):
         self.assertEqual(r.status_code, 503)
         self.assertEqual(r.json()["reason"], "model")
 
+    def test_a_reading_that_fails_is_not_blamed_on_the_file(self):
+        """Never the reason « model »: the page stops the whole dossier after two of those."""
+        for problem, reason, said in ((NotRead("cut"), "reader", "il n'est pas compté"), (RuntimeError("bug"), "reader", "il n'est pas compté"),
+                                      (SeveralInvoices("two"), "several", "plusieurs factures")):
+            with mock.patch.object(index, "EXTRACTOR", "mistral"), mock.patch("pipeline.extract_mistral.extract_from_text", side_effect=problem):
+                r = upload(CASES / "08_urssaf_ecart" / "facture_K-3.pdf")
+            self.assertEqual((r.status_code, r.json()["reason"]), (422, reason))
+            self.assertIn(said, r.json()["error"])
+            self.assertNotIn("corrompu", r.json()["error"])
 
     def test_a_server_without_a_model_says_so_instead_of_try_again(self):
         with mock.patch.object(index, "EXTRACTOR", "mistral"), mock.patch.dict(os.environ, {"MISTRAL_API_KEY": ""}), \
@@ -198,6 +247,14 @@ class Limits(Base):
         self.assertFalse(model.called)
         inv = r.json()["document"]["invoice"]
         self.assertEqual((inv["number"], inv["total_ht"], inv["total_ttc"]), ("F-2026-012", 1200.0, 1440.0))
+
+    def test_a_second_invoice_behind_a_factur_x_is_not_lost(self):
+        from pypdf import PdfWriter
+        from pipeline.test_facturx import cii
+        writer, out = PdfWriter(clone_from=io.BytesIO(mixed_pdf((0, "FACTURE F-2026-012\nTotal HT 1200,00 EUR\nTotal TTC 1440,00 EUR"), (0, "FACTURE F-2026-013\nTotal TTC 600,00 EUR")))), io.BytesIO()
+        writer.add_attachment("factur-x.xml", cii()); writer.write(out)
+        r = upload(name="factures.pdf", data=out.getvalue())
+        self.assertEqual((r.status_code, r.json().get("reason")), (422, "several"))
 
     def test_too_many_requests_from_one_client_get_429(self):
         self.assertLessEqual(index.RATE_LIMIT, 60)
@@ -241,6 +298,15 @@ class Limits(Base):
         with mock.patch.object(index, "EXTRACTOR", "baseline"):
             self.assertTrue(client.get("/api/health").json()["model_ready"])
 
+    def test_health_is_not_ready_with_an_address_and_no_key(self):
+        """A deployment sets IMPIA_LLM_URL: a forgotten key, or one made of a line break, still has to show."""
+        eu, local = "https://api.eu.mistral.ai/v1/chat/completions", "http://localhost:11434/v1/chat/completions"
+        for url, key, host, ready in ((eu, "", "api.eu.mistral.ai", False), (eu, "\n", "api.eu.mistral.ai", False), (eu, "k", "api.eu.mistral.ai", True), (local, "", "localhost", True)):
+            with mock.patch.object(index, "EXTRACTOR", "mistral"), mock.patch("pipeline.extract_mistral.URL", url), \
+                 mock.patch.dict(os.environ, {"MISTRAL_API_KEY": key, "IMPIA_LLM_URL": url}):
+                got = client.get("/api/health").json()
+            self.assertEqual((got["model_ready"], got["model_host"]), (ready, host), (url, key))
+
     def test_compute_refuses_an_oversized_body(self):
         fat = [{"doc_type": "other", "file": "x" * 200_000, "issuer": {}, "confidence": 1, "notes": []}] * 12
         r = client.post("/api/compute", json={"documents": fat, "activity": None, "vl": None, "year": 2026})
@@ -252,12 +318,73 @@ class Ocr(Base):
         """Scans are OCR'd with Mistral when MISTRAL_API_KEY is set; the HTTP call is mocked here."""
         fake_text = "\n".join(['DOCUMENT SYNTHÉTIQUE - DONNÉES FICTIVES - TEST IMPIA', 'FACTURE K-9', 'Léa EXEMPLE - Développeuse web (BIC prestations)', 'SIRET 000 000 000 00000 (fictif) - EI', 'Date : 2026-03-03', 'Client : Client Zeta', 'Désignation', 'Montant', 'Site vitrine', '1 800,00 €', 'Total', '1 800,00 €', 'TVA non applicable, art. 293 B du CGI', ''])
         with mock.patch.dict(os.environ, {"MISTRAL_API_KEY": "test-key"}), \
-             mock.patch("pipeline.extract_mistral.ocr_pdf", return_value=fake_text) as ocr:
+             mock.patch("pipeline.extract_mistral.ocr_pages", return_value=[fake_text]) as ocr:
             r = upload(name="scan.pdf", data=textless_pdf())
         self.assertEqual(r.status_code, 200, r.text)
         self.assertTrue(ocr.called)
         self.assertEqual(r.json()["document"]["invoice"]["number"], "K-9")
         self.assertIn("OCR", " ".join(r.json()["warnings"]))
+
+
+def mixed_pdf(*pages: tuple[float, str]) -> bytes:
+    """One page per (part of it that a picture covers, text printed on it): (1, "") is a scan, (0.3, "") a photo pasted in a document, (0, "") a blank page.
+    Each page has a link to the first; the text is not compressed, so that a test can look for it in the bytes."""
+    from PIL import Image
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.utils import ImageReader
+    from reportlab.pdfgen import canvas
+    buf = io.BytesIO(); c = canvas.Canvas(buf, pagesize=A4, pageCompression=0)
+    c.bookmarkPage("first")
+    for covered, text in pages:
+        c.linkAbsolute("", "first", (0, 0, 20, 20))
+        if covered:
+            c.drawImage(ImageReader(Image.new("L", (60, 84), 200)), 0, 0, A4[0], A4[1] * covered)
+        for n, line in enumerate(text.split("\n")):
+            c.drawString(40, 800 - 12 * n, line)
+        c.showPage()
+    c.save(); return buf.getvalue()
+
+
+class SomePagesAreScans(Base):
+    """A scanned page behind a page of text was dropped without a word: it is read, or named before anything else."""
+    TYPED = "Relevé de compte de l'atelier fictif, mars 2026\n" + "\n".join(f"0{n}/03/2026 VIR CLIENT {n} REF 000{n} 100.00" for n in range(1, 6))
+    FOOTER = "Scanné avec CamScanner"
+
+    def read(self, *pages, key="", ocr=()):
+        lines = [{"date": f"2026-03-0{n}", "label": f"VIR CLIENT {n} REF 000{n}", "amount": 100, "direction": "credit"} for n in range(1, 6 + len(ocr))]
+        with mock.patch.object(index, "EXTRACTOR", "mistral"), mock.patch.dict(os.environ, {"MISTRAL_API_KEY": key}), \
+             mock.patch("pipeline.extract_mistral.ocr_pages", return_value=list(ocr)) as self.ocr, \
+             mock.patch("pipeline.extract_mistral._call", return_value=json.dumps({"doc_type": "bank_statement", "bank": {"year": 2026, "lines": lines}})) as self.model:
+            r = upload(name="releve.pdf", data=mixed_pdf(*pages))
+        self.assertEqual(r.status_code, 200, r.text)
+        return r.json()["document"]
+
+    def test_they_are_read_by_ocr(self):
+        doc = self.read((0, self.TYPED), (1, self.FOOTER), (0, ""), (0.3, ""), key="test-key", ocr=["06/03/2026 VIR CLIENT 6 REF 0006 100.00", "07/03/2026 VIR CLIENT 7 REF 0007 100.00"])
+        self.assertIn("CLIENT 7", self.model.call_args[0][0][1]["content"])
+        self.assertEqual(doc["notes"], ["Document lu en partie par OCR (les pages 2 et 4) : vérifiez chaque montant avec l'original."])
+        self.assertLess(doc["confidence"], 0.6)
+
+    def test_only_they_are_sent_to_the_ocr(self):
+        """What has a text layer goes to the model with its account numbers masked; the OCR would receive them as printed."""
+        from pypdf import PdfReader
+        typed = self.TYPED + "\nIBAN FR14 2004 1010 0505 0001 3M02 606"
+        self.assertIn(b"3M02", mixed_pdf((0, typed)))
+        self.read((0, typed), (1, self.FOOTER), (0, typed), (1, ""), key="test-key", ocr=["06/03/2026 VIR CLIENT 6 REF 0006 100.00", ""])
+        sent, count = self.ocr.call_args[0]
+        self.assertEqual((count, [p.extract_text().strip() for p in PdfReader(io.BytesIO(sent)).pages]), (2, [self.FOOTER, ""]))
+        self.assertNotIn(b"3M02", sent)
+
+    def test_they_are_named_when_there_is_no_ocr(self):
+        doc = self.read((0, self.TYPED), (1, self.FOOTER), (0, ""), (0.3, ""))
+        self.assertFalse(self.ocr.called)
+        flags = client.post("/api/compute", json={"documents": [doc], "year": 2026}).json()["result"]["flags"]
+        self.assertTrue([f for f in flags if f.startswith("Lecture à vérifier : « releve.pdf ». Document lu en partie : il manque les pages 2 et 4 (image sans texte).")], flags)
+
+    def test_a_blank_page_and_a_logo_are_not_scans(self):
+        doc = self.read((0.2, self.TYPED), (0, ""), (0.1, ""), key="test-key")
+        self.assertFalse(self.ocr.called)
+        self.assertEqual(doc["notes"], [])
 
 
 class Compute(Base):
@@ -278,7 +405,16 @@ class Compute(Base):
         self.assertIn("2 documents non pris en compte : scan août.pdf (non lu)", " ".join(r.json()["result"]["flags"]))
         self.assertIn("scan août.pdf", r.json()["html"])
         self.assertLess(len(r.json()["result"]["documents"][-1]["file"]), 201)
-        too_many = client.post("/api/compute", json={"documents": case_08_documents(), "unread": ["a.pdf"] * 21})
+
+    def test_forty_documents_are_accepted_and_a_folder_of_refused_photos_does_not_block(self):
+        docs = case_08_documents()
+        r = client.post("/api/compute", json={"documents": docs, "year": 2026, "unread": [f"photo {n}.jpg" for n in range(3000)]})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()["result"]["boxes"], {"5HQ": 7500.0})
+        self.assertIn("et 2500 autres fichiers", r.json()["html"])
+        full = (docs * 10)[:40]
+        self.assertEqual(client.post("/api/compute", json={"documents": full, "year": 2026}).status_code, 200)
+        too_many = client.post("/api/compute", json={"documents": full + docs[:1], "year": 2026})
         self.assertEqual((too_many.status_code, too_many.json()["reason"]), (422, "count"))
 
     def test_user_answers_override_the_documents(self):
@@ -363,7 +499,7 @@ class Hardening(Base):
 
     def test_thick_scan_is_refused_before_ocr_is_called(self):
         with mock.patch.dict(os.environ, {"MISTRAL_API_KEY": "test-key"}), \
-             mock.patch("pipeline.extract_mistral.ocr_pdf", return_value="x" * 100) as ocr:
+             mock.patch("pipeline.extract_mistral.ocr_pages") as ocr:
             r = upload(name="scan.pdf", data=pages_pdf(index.MAX_OCR_PAGES + 1))
         self.assertEqual(r.status_code, 422, r.text)
         self.assertEqual(r.json()["reason"], "scan_pages")
@@ -373,7 +509,7 @@ class Hardening(Base):
         from pipeline import extract_mistral
         sent = {}
         class FakeResp:
-            def __enter__(self): return io.BytesIO(json.dumps({"pages": [{"markdown": "FACTURE 1"}]}).encode())
+            def __enter__(self): return io.BytesIO(json.dumps({"pages": [{"index": n, "markdown": "FACTURE 1"} for n in sent["pages"]]}).encode())
             def __exit__(self, *a): return False
         def fake_open(req, timeout):
             sent.update(json.loads(req.data)); return FakeResp()
@@ -389,7 +525,7 @@ class Hardening(Base):
         pdf = pages_pdf(40, "Ligne de texte de remplissage pour un document très long, montant 12,34 €")
         with mock.patch.object(index, "PAGES_BUDGET_S", 0):
             doc = index._read_document(pdf, "long.pdf")
-        self.assertIn("Document long : 1 page sur 40 lue.", " ".join(doc.notes))
+        self.assertIn("Document lu en partie : il manque les pages 2 à 40.", doc.notes[0])
 
     def test_a_document_longer_than_the_prompt_says_how_much_the_model_read(self):
         text = "Texte sans mouvement ni montant. " * 1000
@@ -407,6 +543,16 @@ class Hardening(Base):
         bad = raw.replace('"total_ht": 2000.0', '"total_ht": 1e400', 1)
         r = client.post("/api/compute", content=bad.encode(), headers={"Content-Type": "application/json"})
         self.assertEqual(r.status_code, 422, r.text)
+
+    def test_what_json_allows_and_the_answer_cannot_carry_is_never_a_bare_500(self):
+        """Half an emoji in the model's answer, three amounts whose sum is infinite: both used to break while the answer was being written."""
+        answer = '{"doc_type": "invoice", "invoice": {"number": "F-1 \\ud800", "date": "2026-03-03", "client": "Atelier", "lines": [], "total_ht": 100}}'
+        with mock.patch.object(index, "EXTRACTOR", "mistral"), mock.patch("pipeline.extract_mistral._call", return_value=answer):
+            r = upload(name="facture.pdf", data=pages_pdf(1, "FACTURE F-1 du 03/03/2026 pour Atelier Fictif, total 100,00 euros, merci"))
+        self.assertEqual((r.status_code, r.json()["document"]["invoice"]["number"]), (200, "F-1 ?"))
+        huge = {"doc_type": "invoice", "file": "f.pdf", "invoice": {"number": "1", "date": "2026-01-01", "client": "c", "total_ht": 1e308, "vat_rate": 0, "lines": []}}
+        r = client.post("/api/compute", json={"documents": [huge] * 3, "year": 2026})
+        self.assertEqual((r.status_code, r.json()["reason"]), (422, "invalid"))
 
     def test_absurd_line_counts_are_refused(self):
         inv = {"doc_type": "invoice", "file": "f.pdf", "issuer": {}, "confidence": 1, "notes": [],

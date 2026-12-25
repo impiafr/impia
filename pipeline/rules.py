@@ -67,7 +67,8 @@ class Result:
     boxes: dict = field(default_factory=dict)          # {"5HQ": 7500.0}
     receipts: list = field(default_factory=list)       # Receipt objects (the audit trail)
     excluded: list = field(default_factory=list)       # strings
-    flags: list = field(default_factory=list)          # strings shown to the user
+    flags: list = field(default_factory=list)          # what to check before declaring: anything that may change a box or an amount
+    info: list = field(default_factory=list)           # what was done and changes nothing for the user; when in doubt, use flags
     activity: str = ""                                 # the activity the boxes follow, as text
     activity_source: str = ""                          # "user" (answered on the page), "documents" (read there), "unknown"
     documents: list = field(default_factory=list)      # one dict per document given: what it was read as, whether it counted
@@ -75,7 +76,7 @@ class Result:
     def to_dict(self):
         return {"year": self.year, "versement_liberatoire": self.versement_liberatoire,
                 "boxes": {k: round(v, 2) for k, v in self.boxes.items()},
-                "receipts": [r.__dict__ for r in self.receipts], "excluded": self.excluded, "flags": self.flags,
+                "receipts": [r.__dict__ for r in self.receipts], "excluded": self.excluded, "flags": self.flags, "info": self.info,
                 "activity": self.activity, "activity_source": self.activity_source, "documents": self.documents}
 
 
@@ -397,7 +398,7 @@ def _apply_urssaf_split(res: Result, recap: UrssafRecap) -> None:
                      f"reclassé{'s' if len(moved) > 1 else ''}) : vérifiez la nature de chaque facture.")
 
 
-def compute(docs: list[Document], year: int, activity: str | None = None, vl: bool | None = None) -> Result:
+def compute(docs: list[Document], year: int, activity: str | None = None, vl: bool | None = None, person: int = 1) -> Result:
     """`activity` and `vl` are what the user tells us. They win over what the documents suggest; when the user
     says nothing (None), the documents decide and the récapitulatif says so. A user answer that contradicts the
     documents is applied, and flagged."""

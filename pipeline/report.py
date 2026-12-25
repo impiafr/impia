@@ -189,7 +189,7 @@ def render(result: dict, title: str = "Récapitulatif 2042-C-PRO", generated: st
 
     warn = [f for f in flags if is_warning(f)]
     warn.sort(key=biggest_amount, reverse=True)      # the biggest écart first, stable otherwise
-    info = [f for f in flags if f not in warn]
+    info = [f for f in flags if f not in warn] + list(result.get("info", []))
     flags_html = "".join(f'<div class="flag warn"><i></i><div>{e(f)}</div></div>' for f in warn) + \
                  "".join(f'<div class="flag info"><i></i><div>{e(f)}</div></div>' for f in info)
 
