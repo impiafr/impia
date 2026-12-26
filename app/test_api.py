@@ -11,7 +11,7 @@ os.environ["IMPIA_EXTRACTOR"] = "baseline"
 os.environ.pop("MISTRAL_API_KEY", None)        # the OCR path is exercised with a mock, never against the real endpoint
 os.environ["IMPIA_INVITES"] = "suite-de-tests"        # these tests are an invited visitor; who else is read: class Door of app/test_security.py
 from fastapi.testclient import TestClient
-from app import smoke
+from app import demo, smoke
 from app.api import index
 from app.api.index import app
 from pipeline import extract_baseline, invoice_reader, statement_reader, urssaf_reader
@@ -615,13 +615,19 @@ class Page(Base):
         r = client.get("/demo/dossier.json")
         self.assertEqual(r.status_code, 200)
         dossier = r.json()
-        self.assertEqual(len(dossier["documents"]), 6)
+        self.assertEqual(len(dossier["documents"]), 8)
         self.assertTrue(all("/" not in d["file"] and "\\" not in d["file"] for d in dossier["documents"]))   # names, not paths
         c = client.post("/api/compute", json={"documents": dossier["documents"], "activity": dossier["activity"],
                                               "vl": dossier["vl"], "year": dossier["year"]})
         self.assertEqual(c.status_code, 200, c.text)
         self.assertEqual(c.json()["result"]["boxes"], {"5HQ": 7500.0})
         self.assertIn('id="demo"', client.get("/").text)
+        self.assertNotIn("votre réponse", c.json()["html"])      # nobody answered anything
+        self.assertIn("d'après vos documents URSSAF", c.json()["result"]["info"][0])
+        self.assertEqual([(a["date"], a["amount"]) for a in c.json()["result"]["aside"]], [("2027-01-12", 1200), ("2026-06-15", 500), ("2026-09-18", 49)])
+        self.assertEqual({r["period"]: (r["declared"], r["cashed"], r["gap"]) for r in c.json()["result"]["comparison"]["rows"]},
+                         {"T1": (2000, 2000, 0), "T2": (1500, 1500, 0), "T3": (2000, 3000, 1000), "T4": (1000, 1000, 0)})
+        self.assertEqual(dossier, demo.build())                  # the file is what the generator and the readers give today
 
     def test_fonts_are_the_only_cacheable_thing(self):
         font = next((ROOT / "public" / "fonts").glob("*.woff2"), None)

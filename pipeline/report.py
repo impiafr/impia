@@ -54,11 +54,11 @@ ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}")
 CSS = """
 @font-face{font-family:'Figtree';src:url('/fonts/Figtree-normal.woff2') format('woff2');font-weight:300 900;font-display:swap}
 @font-face{font-family:'Fraunces';src:url('/fonts/Fraunces-normal.woff2') format('woff2');font-weight:300 600;font-display:swap}
-:root{color-scheme:light;--bg:#fff;--ink:#000;--ink-2:#5c5c5c;--line:#cfcfcf;--accent:var(--ink);
+:root{color-scheme:light;--bg:#fff;--ink:#000;--ink-2:#5c5c5c;--line:#cfcfcf;--grey:#ececec;--accent:var(--ink);
 --marge:clamp(1rem,2.8vw,2.5rem);--c:calc((100vw - 2*var(--marge))/2.66);--corps:calc(var(--c)*.37);--l:min(var(--c)*.26,3.5rem);--t:1.5rem;
 --m:1rem;--s:.875rem;--g:1rem;--vide:3.5rem;--filet:3px;--d:11rem;--sans:'Figtree',-apple-system,'Segoe UI',Helvetica,Arial,sans-serif}
 @media screen and (min-width:56.25em){:root{--c:clamp(12rem,20vw,22rem);--corps:calc(var(--c)*.375);--l:calc(var(--c)*.185);--t:clamp(1.5rem,var(--c)*.105,2.25rem);--g:calc(var(--c)*.1);--vide:4.5rem;--filet:4px}}
-@media screen and (prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#000;--ink:#fff;--ink-2:#a3a3a3;--line:#303030}}
+@media screen and (prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#000;--ink:#fff;--ink-2:#a3a3a3;--line:#303030;--grey:#262626}}
 *{box-sizing:border-box;margin:0;padding:0}
 body{background:var(--bg);color:var(--ink);font:400 var(--m)/1.45 var(--sans);font-synthesis:none;-webkit-font-smoothing:antialiased;overflow-wrap:break-word;padding:2rem var(--marge) 3rem}
 h1,h2{font-weight:600;line-height:1.08;letter-spacing:-.035em;text-wrap:balance}
@@ -108,6 +108,18 @@ td.empty-row{color:var(--ink-2)}
 .docs td{font-size:var(--s)}.docs td:first-child{font-weight:600}
 .docs small{display:block;font-size:inherit;color:var(--ink-2)}
 .docs .unused td:first-child{font-weight:400;text-decoration:line-through 1px}.docs .unused .rem{font-weight:700}
+.quiet{color:var(--ink-2)}p.quiet{margin-top:.75rem;font-size:var(--s);max-width:46rem}h2+p.quiet{margin-top:0;font-size:inherit}
+/* Declared, cashed, gap: two columns of the same width, so that the bars share one scale. The row that matters is on grey, in bold. */
+.comp th:first-child{width:16%}.comp thead .n{width:21%}
+.comp tbody th[scope=row]{font-size:inherit;font-weight:600;color:var(--ink)}
+.comp b{display:block;font-weight:inherit;white-space:nowrap}
+.bar{display:block;width:100%;height:6px;margin-top:.45rem}.bar rect{fill:var(--ink)}.bar .bg{fill:var(--line)}.decl .bar rect:not(.bg){fill:var(--ink-2)}
+.comp .gap>*{border-bottom-color:transparent;font-weight:600}
+.comp .proof td{padding:0 0 1rem}.proof div{padding:1rem 1.125rem;background:var(--grey);-webkit-print-color-adjust:exact;print-color-adjust:exact}
+.proof dl{display:grid;gap:.15rem 1.25rem;margin-top:.75rem;font-size:var(--s)}.proof dt{color:var(--ink-2)}.proof .more{margin-top:.5rem;font-size:var(--s)}
+.aside small{display:block;font-size:var(--s);color:var(--ink-2)}h2+p.quiet+.tbl{margin-top:1rem}
+.comp .say td{padding-top:0;font-size:var(--s);color:var(--ink-2)}
+.comp .sum>*{font-weight:700;border-bottom-color:var(--ink);white-space:nowrap}
 ul.excl{list-style:none;font-size:var(--s);color:var(--ink-2)}
 ul.excl li{padding:.6rem 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
 .excl-more summary{padding:.6rem 0;border-top:1px solid var(--line);font-size:var(--s);text-decoration:underline 1px;text-underline-offset:.22em;list-style:none;cursor:pointer}
@@ -130,12 +142,14 @@ header{display:grid;grid-template-columns:7fr 5fr;column-gap:var(--g);align-item
 .flag{grid-template-columns:var(--d) minmax(0,1fr)}
 .c-date{width:var(--d)}.c-amt{width:12rem}.c-kind{width:30%}.docs col:last-child{width:41.6667%}
 }
+@media print,(min-width:44em){.proof dl{grid-template-columns:auto 1fr}}
 @media screen and (max-width:56.24em){
-table,tbody{display:block}colgroup,thead{display:none}
-tr{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.1rem 1rem;padding:.7rem 0;border-bottom:1px solid var(--line)}
-th,td,tr.grp th{padding:0;border:0}td:empty{display:none}
-tr.grp{padding-top:1.5rem}tr.sum{border-bottom-color:var(--ink)}
-td.n{order:1;font-weight:600}td.src,td.empty-row,.docs td,tr.grp th{grid-column:1/-1;order:2}tr.sum td.src{grid-column:1;order:0}
+.comp{font-size:var(--s)}.comp :is(th,td){padding-right:.6rem}.comp .n{padding-right:0}.comp th:first-child{width:14%}.comp thead .n{width:29%}.comp .long{display:none}
+table:not(.comp),table:not(.comp) tbody{display:block}table:not(.comp) :is(colgroup,thead){display:none}
+table:not(.comp) tr{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.1rem 1rem;padding:.7rem 0;border-bottom:1px solid var(--line)}
+table:not(.comp) :is(th,td,tr.grp th){padding:0;border:0}td:empty{display:none}
+table:not(.comp) tr.grp{padding-top:1.5rem}tr.sum{border-bottom-color:var(--ink)}
+table:not(.comp) td.n{order:1;font-weight:600}td.src,td.empty-row,.docs td,tr.grp th{grid-column:1/-1;order:2}tr.sum td.src{grid-column:1;order:0}
 }
 @page{size:A4;margin:14mm 12mm 16mm;@bottom-left{content:"Impia, outil en développement · pas un conseil fiscal";font:9px 'Figtree',sans-serif;color:#5c5c5c}
 @bottom-right{content:"Récapitulatif 2042-C-PRO · page " counter(page) " / " counter(pages);font:9px 'Figtree',sans-serif;color:#5c5c5c}}
@@ -262,10 +276,17 @@ def biggest_amount(flag: str) -> float:
     return max(nums) if nums else 0.0
 
 
+ANOTHER_BOX = re.compile(r"^(?:Option versement|Versement libératoire|Vous avez indiqué|Activité)")
+THE_GAP = re.compile(r"^URSSAF .*[Éé]cart\b")
+CORRECT_THE_GAP = re.compile(r"En cas d'écart confirmé")
+
+
 def flag_sort_key(flag: str):
-    """A sentence without an amount is about the box or the whole dossier: first, in the order of the rules. Then the biggest écart."""
+    """What may put the amount in another box, then the gap with the URSSAF and how it is corrected, then the other sentences without an
+    amount (a reading, the whole dossier) in the order of the rules. Then the biggest amount."""
     amount = biggest_amount(flag)
-    return (amount > 0, -amount)
+    rank = 1 if THE_GAP.search(flag) else 2 if CORRECT_THE_GAP.search(flag) else 4 if amount else 0 if ANOTHER_BOX.search(flag) else 3
+    return (rank, -amount)
 
 
 def receipt_sort_key(r: dict):
@@ -301,6 +322,68 @@ def receipts_rows(receipts: list[dict], boxes: dict, year_txt: str) -> str:
     return "".join(out)
 
 
+PROOF_PREVIEW = 8      # payments listed under a row with a gap; the others are in the full list below
+
+
+def bar(value: float | None, top: float) -> str:
+    """An attribute of the drawing, not a style: the policy of the page blocks inline styles, and printers skip backgrounds."""
+    width = min(100, max(0, 100 * value / top)) if value and top > 0 else 0
+    return f'<svg class="bar" aria-hidden="true" focusable="false"><rect class="bg" width="100%" height="6" rx="3"/>{f"<rect width=\"{width:.2f}%\" height=\"6\" rx=\"3\"/>" if width else ""}</svg>'
+
+
+def fr_gap(x: float) -> str:
+    return ("+" if round(x, 2) > 0 else "") + fr_amount(round(x, 2) + 0.0)
+
+
+def proof_block(row: dict) -> str:
+    """What was received over the period, by name and date. The engine compares two totals: which payment explains the gap, it does not know."""
+    e = html.escape
+    payments = row.get("proof") or []
+    shown = payments[:PROOF_PREVIEW]
+    lines = dict.fromkeys((p["file"], p["text"]) for payment in shown for p in payment)
+    listed = "".join(f"<dt>{e(f)}</dt><dd>{fr_text(t)}</dd>" for f, t in lines)
+    more = len(payments) - len(shown)
+    rest = f'<p class="more">{fr_text(f"et {plural(more, 'autre')} encaissement{'s' if more > 1 else ''}, dans « D\'où viennent les montants ».")}</p>' if more > 0 else ""
+    return (f'<tr class="proof"><td colspan="4"><div><p>{fr_text("Encaissements retenus sur cette période. Impia ne sait pas d\'où vient l\'écart : à vérifier avant de déclarer.")}</p>'
+            f'{f"<dl>{listed}</dl>" if listed else ""}{rest}</div></td></tr>')
+
+
+def comparison_section(comparison: dict) -> str:
+    """Declared to the URSSAF, cashed, gap: the rows are those rules.py compared, nothing is computed here but their total."""
+    if not comparison:
+        return ""
+    e = html.escape
+    rows, notes = comparison.get("rows") or [], comparison.get("notes") or []
+    note = f'<p class="quiet">{fr_text(" ".join(notes))}</p>' if notes else ""
+    title = "<h2>Déclaré à l'URSSAF et encaissé</h2>"
+    if not rows:
+        return title + note
+    top = max([r["cashed"] for r in rows] + [r["declared"] or 0 for r in rows])
+    cats = list(dict.fromkeys(r["category"] for r in rows))
+    body = []
+    for cat in cats:
+        mine = [r for r in rows if r["category"] == cat]
+        out = f'<tr class="grp"><th colspan="4" scope="rowgroup">{e({"BIC_VENTES": "Ventes", "BIC_SERVICES": "Prestations BIC", "BNC": "BNC"}.get(cat, "Toutes activités"))}</th></tr>' if len(cats) > 1 else ""
+        for r in mine:
+            declared = "absent" if r["declared"] is None else fr_amount(r["declared"])
+            gap = '<span class="quiet">non comparé</span>' if r["gap"] is None else fr_gap(r["gap"])
+            out += (f'<tr{" class=\"gap\"" if r["flagged"] else ""}><th scope="row">{e(r["period"])}</th><td class="decl"><b>{declared}</b>{bar(r["declared"], top)}</td>'
+                    f'<td><b>{fr_amount(r["cashed"])}</b>{bar(r["cashed"], top)}</td><td class="n">{gap}</td></tr>')
+            if r.get("note"):
+                out += f'<tr class="say"><td colspan="4">{fr_text(r["note"])}</td></tr>'
+            if r["flagged"]:
+                out += proof_block(r)
+        known = [r for r in mine if r["gap"] is not None]
+        if len(mine) > 1 and known:
+            declared, cashed = sum(r["declared"] for r in known), sum(r["cashed"] for r in known)
+            out += (f'<tr class="sum"><th scope="row">Total{"" if len(known) == len(mine) else " comparé"}</th><td>{fr_amount(declared)}</td><td>{fr_amount(cashed)}</td>'
+                    f'<td class="n">{fr_gap(cashed - declared)}</td></tr>')
+        body.append(f"<tbody>{out}</tbody>")
+    unit = "Trimestre" if rows[0]["period"][0] == "T" else "Période"
+    return (f'{title}<div class="tbl"><table class="comp"><thead><tr><th scope="col"><span class="long">{unit}</span></th><th scope="col">Déclaré<span class="long"> à l\'URSSAF</span></th>'
+            f'<th scope="col">Encaissé</th><th scope="col" class="n">Écart</th></tr></thead>{"".join(body)}</table></div>{note}')
+
+
 def documents_section(documents: list[dict]) -> str:
     """One row per file given: read as what, did it count, what the reader noted (OCR, pages skipped, doubts)."""
     if not documents:
@@ -319,6 +402,23 @@ def documents_section(documents: list[dict]) -> str:
     count = f"{len(documents) - unread} sur {len(documents)}" if unread else len(documents)
     return (f'<h2>Documents lus ({count})</h2><div class="tbl"><table class="docs"><colgroup><col><col class="c-kind"><col></colgroup>'
             f'<thead><tr><th>Fichier</th><th>Lu comme</th><th>Remarques</th></tr></thead><tbody>{"".join(rows)}</tbody></table></div>')
+
+
+ASIDE_PREVIEW = 8
+
+
+def aside_section(aside: list[dict]) -> str:
+    """The credits the rules did not count, with the reason they had."""
+    if not aside:
+        return ""
+    e = html.escape
+    items = sorted(aside, key=receipt_sort_key)
+    table = lambda xs: ('<table><colgroup><col class="c-date"><col><col class="c-amt"></colgroup><thead><tr><th scope="col">Reçu le</th><th scope="col">Mouvement et raison</th><th scope="col" class="n">Montant</th></tr></thead><tbody>'
+        + "".join(f'<tr><td>{e(fr_date(a["date"]))}</td><td class="src">{fr_text(a["label"])}<small>{fr_text(a["why"])}</small></td><td class="n">{fr_amount(a["amount"])}</td></tr>' for a in xs) + "</tbody></table>")
+    out = f'<h2>Mis de côté ({len(items)})</h2><p class="quiet">Reçu sur vos comptes, mais non compté dans la case.</p><div class="tbl aside">{table(items[:ASIDE_PREVIEW])}</div>'
+    if len(items) > ASIDE_PREVIEW:
+        out += f'<details class="excl-more"><summary>Voir les {len(items) - ASIDE_PREVIEW} autres</summary><div class="tbl aside">{table(items[ASIDE_PREVIEW:])}</div></details>'
+    return out
 
 
 def excluded_section(excluded: list[str]) -> str:
@@ -367,7 +467,9 @@ def render(result: dict, title: str = "Récapitulatif 2042-C-PRO", generated: st
                  "".join(f'<div class="flag info"><b>Information</b><div>{fr_text(f)}</div></div>' for f in result.get("info") or [])
 
     # excluded movements: their own section, never mixed with the receipts
-    excl_html = excluded_section(excluded)
+    aside = result.get("aside") or []
+    told = {a.get("said") for a in aside}
+    excl_html = aside_section(aside) + excluded_section([x for i, x in enumerate(excluded) if i not in told])
 
     return f"""<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{e(title)} · {year_txt}</title><style>{CSS}</style></head><body><div class="wrap">
@@ -377,10 +479,11 @@ def render(result: dict, title: str = "Récapitulatif 2042-C-PRO", generated: st
 <p class="note"><strong>Impia est en développement et peut se tromper. Ce récapitulatif n'est pas un conseil fiscal : contrôlez chaque montant avec vos documents.</strong></p>
 <h2>{"Cases à comparer avec votre déclaration" if filed else "Cases à remplir"}</h2>{f'<p class="note">{fr_text(what_to_do(year, today))}</p>' if year else ""}{box_html}
 <h2>Points à vérifier{"" if filed else " avant de déclarer"}</h2>{flags_html or '<div class="empty">Rien à signaler.</div>'}
+{comparison_section(result.get("comparison") or {})}
 <h2>D'où viennent les montants</h2>
 <div class="tbl"><table><colgroup><col class="c-date"><col><col class="c-amt"></colgroup><thead><tr><th>Encaissé le</th><th>Source</th><th class="n">Montant retenu</th></tr></thead>{receipts_rows(receipts, boxes, year_txt)}</table></div>
-{documents_section(result.get("documents") or [])}
 {excl_html}
+{documents_section(result.get("documents") or [])}
 <footer>Impia ne constitue pas un conseil fiscal. Ce récapitulatif est une aide à la vérification : vous restez responsable de votre déclaration. En cas de doute sur votre situation, adressez-vous à votre service des impôts ou à un expert-comptable. Impia ne conserve ni vos documents ni ce récapitulatif.</footer>
 </div></body></html>"""
 

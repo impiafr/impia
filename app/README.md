@@ -73,7 +73,7 @@ An invitation is a link: `https://app.impia.fr/#invitation=<code>`. Browsers do 
 
 ## Example dossier
 
-`public/demo/dossier.json` is a synthetic 6-document dossier (case 08 of the test set, read by the deterministic extractor). The page's "Voir un exemple" link posts it to `/api/compute`, so a visitor sees a récapitulatif in a second without uploading anything, and it is the first check after a deployment (no model involved). Rebuild it with `python -m app.demo`.
+`public/demo/dossier.json` is a synthetic 8-document dossier (case 08 of the test set, plus a transfer from savings, a refund and an invoice paid in January; drawn by `testset/generate.py`, read by the app's readers that use no model). The page's "Voir un exemple" link posts it to `/api/compute`, so a visitor sees a récapitulatif in a second without uploading anything, and it is the first check after a deployment (no model involved). Rebuild it with `python -m app.demo`.
 
 ## Bank CSV exports
 

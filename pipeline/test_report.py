@@ -116,6 +116,21 @@ class FlagOrder(unittest.TestCase):
         self.assertLess(first_warn, html.index('class="flag info"'))
 
 
+    def test_the_gap_comes_first_then_how_to_correct_it(self):
+        text = seen(page(flags=["En cas d'écart confirmé, la période se rectifie d'abord auprès de l'Urssaf : à vérifier avant de déclarer.",
+                                "Lecture à vérifier : « scan.pdf ».", "Virement du 03/02/2026 « VIR X » (9 000,00 €) sans facture correspondante : compté, à confirmer.",
+                                "URSSAF T4 : absent de vos documents, 8 000,00 € encaissés, non comparés.",
+                                "URSSAF T3 : 2 000,00 € déclarés vs 3 000,00 € encaissés (BNC). Écart +1 000,00 €, à vérifier avant de déclarer."]))
+        order = [text.index(w) for w in ("URSSAF T3", "En cas d'écart confirmé", "Lecture à vérifier", "Virement du", "URSSAF T4")]
+        self.assertEqual(order, sorted(order))
+
+    def test_every_wording_of_the_gap_is_recognised(self):
+        for gap in ("URSSAF : 6 500,00 € déclarés en BNC vs 7 500,00 € encaissés. Écart +1 000,00 €.",
+                    "URSSAF : écart sur 3 trimestres (T1, T2, T3) en BNC, total +300,00 €. Détail : T1 +100,00 €."):
+            text = seen(page(flags=["Lecture à vérifier : « scan.pdf ».", gap]))
+            self.assertLess(text.index("URSSAF :"), text.index("Lecture à vérifier"))
+
+
 class WhatToType(unittest.TestCase):
     """The first thing the récapitulatif answers: which figure, in which box, where in the online return."""
 

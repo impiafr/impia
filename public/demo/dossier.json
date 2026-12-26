@@ -1,8 +1,8 @@
 {
  "title": "Exemple : consultante en activité libérale (micro-BNC), revenus 2026",
- "note": "Dossier fictif généré pour la démonstration. Les factures, le relevé et le récapitulatif URSSAF sont inventés ; l'écart URSSAF du 3e trimestre est volontaire. Activité non indiquée : le moteur la lit sur les documents (consultante, BNC).",
+ "note": "Dossier fictif généré pour la démonstration. Les factures, les relevés et le récapitulatif URSSAF sont inventés ; l'écart URSSAF du 3e trimestre est volontaire. Activité et versement libératoire non indiqués : le moteur les lit sur les documents.",
  "activity": null,
- "vl": false,
+ "vl": null,
  "year": 2026,
  "documents": [
   {
@@ -11,7 +11,7 @@
    "issuer": {
     "name": "Clara EXEMPLAIRE",
     "activity": "Consultante (BNC)",
-    "siret": "000 000 000 00000"
+    "siret": "00000000000000"
    },
    "invoice": {
     "number": "K-1",
@@ -26,13 +26,19 @@
     ],
     "total_ht": 2000.0,
     "vat_rate": 0.0,
-    "total_ttc": null,
-    "is_credit_note": false
+    "total_ttc": 2000.0,
+    "is_credit_note": false,
+    "paid_date": "",
+    "currency": "EUR"
    },
    "bank": null,
    "urssaf": null,
    "confidence": 1.0,
-   "notes": []
+   "notes": [],
+   "verified": [
+    "Facture lue sans IA : les lignes additionnées donnent le total.",
+    "Montants, numéro et date retrouvés dans le document."
+   ]
   },
   {
    "file": "facture_K-2.pdf",
@@ -40,7 +46,7 @@
    "issuer": {
     "name": "Clara EXEMPLAIRE",
     "activity": "Consultante (BNC)",
-    "siret": "000 000 000 00000"
+    "siret": "00000000000000"
    },
    "invoice": {
     "number": "K-2",
@@ -55,13 +61,19 @@
     ],
     "total_ht": 1500.0,
     "vat_rate": 0.0,
-    "total_ttc": null,
-    "is_credit_note": false
+    "total_ttc": 1500.0,
+    "is_credit_note": false,
+    "paid_date": "",
+    "currency": "EUR"
    },
    "bank": null,
    "urssaf": null,
    "confidence": 1.0,
-   "notes": []
+   "notes": [],
+   "verified": [
+    "Facture lue sans IA : les lignes additionnées donnent le total.",
+    "Montants, numéro et date retrouvés dans le document."
+   ]
   },
   {
    "file": "facture_K-3.pdf",
@@ -69,7 +81,7 @@
    "issuer": {
     "name": "Clara EXEMPLAIRE",
     "activity": "Consultante (BNC)",
-    "siret": "000 000 000 00000"
+    "siret": "00000000000000"
    },
    "invoice": {
     "number": "K-3",
@@ -84,13 +96,19 @@
     ],
     "total_ht": 3000.0,
     "vat_rate": 0.0,
-    "total_ttc": null,
-    "is_credit_note": false
+    "total_ttc": 3000.0,
+    "is_credit_note": false,
+    "paid_date": "",
+    "currency": "EUR"
    },
    "bank": null,
    "urssaf": null,
    "confidence": 1.0,
-   "notes": []
+   "notes": [],
+   "verified": [
+    "Facture lue sans IA : les lignes additionnées donnent le total.",
+    "Montants, numéro et date retrouvés dans le document."
+   ]
   },
   {
    "file": "facture_K-4.pdf",
@@ -98,7 +116,7 @@
    "issuer": {
     "name": "Clara EXEMPLAIRE",
     "activity": "Consultante (BNC)",
-    "siret": "000 000 000 00000"
+    "siret": "00000000000000"
    },
    "invoice": {
     "number": "K-4",
@@ -113,21 +131,62 @@
     ],
     "total_ht": 1000.0,
     "vat_rate": 0.0,
-    "total_ttc": null,
-    "is_credit_note": false
+    "total_ttc": 1000.0,
+    "is_credit_note": false,
+    "paid_date": "",
+    "currency": "EUR"
    },
    "bank": null,
    "urssaf": null,
    "confidence": 1.0,
-   "notes": []
+   "notes": [],
+   "verified": [
+    "Facture lue sans IA : les lignes additionnées donnent le total.",
+    "Montants, numéro et date retrouvés dans le document."
+   ]
+  },
+  {
+   "file": "facture_K-5.pdf",
+   "doc_type": "invoice",
+   "issuer": {
+    "name": "Clara EXEMPLAIRE",
+    "activity": "Consultante (BNC)",
+    "siret": "00000000000000"
+   },
+   "invoice": {
+    "number": "K-5",
+    "date": "2026-12-20",
+    "client": "PME Atlas",
+    "lines": [
+     {
+      "label": "Conseil",
+      "amount_ht": 1200.0,
+      "category": "BNC"
+     }
+    ],
+    "total_ht": 1200.0,
+    "vat_rate": 0.0,
+    "total_ttc": 1200.0,
+    "is_credit_note": false,
+    "paid_date": "",
+    "currency": "EUR"
+   },
+   "bank": null,
+   "urssaf": null,
+   "confidence": 1.0,
+   "notes": [],
+   "verified": [
+    "Facture lue sans IA : les lignes additionnées donnent le total.",
+    "Montants, numéro et date retrouvés dans le document."
+   ]
   },
   {
    "file": "releve_2026.pdf",
    "doc_type": "bank_statement",
    "issuer": {
-    "name": "Clara EXEMPLAIRE",
-    "activity": "Consultante (BNC)",
-    "siret": "000 000 000 00000"
+    "name": "",
+    "activity": "",
+    "siret": ""
    },
    "invoice": null,
    "bank": {
@@ -144,9 +203,19 @@
       "amount": 1500.0
      },
      {
+      "date": "2026-06-15",
+      "label": "VIR DEPUIS MON LIVRET A",
+      "amount": 500.0
+     },
+     {
       "date": "2026-08-30",
       "label": "VIR Startup Kiwi K-3",
       "amount": 3000.0
+     },
+     {
+      "date": "2026-09-18",
+      "label": "REMBOURSEMENT CB BOUTIQUE EN LIGNE",
+      "amount": 49.0
      },
      {
       "date": "2026-11-20",
@@ -157,15 +226,46 @@
    },
    "urssaf": null,
    "confidence": 1.0,
-   "notes": []
+   "notes": [],
+   "verified": [
+    "Relevé lu directement dans ses colonnes Débit et Crédit, sans IA.",
+    "6 mouvements retrouvés sur le relevé, aucune ligne oubliée."
+   ]
+  },
+  {
+   "file": "releve_2027_janv-fev.pdf",
+   "doc_type": "bank_statement",
+   "issuer": {
+    "name": "",
+    "activity": "",
+    "siret": ""
+   },
+   "invoice": null,
+   "bank": {
+    "year": 2027,
+    "lines": [
+     {
+      "date": "2027-01-12",
+      "label": "VIR PME Atlas K-5",
+      "amount": 1200.0
+     }
+    ]
+   },
+   "urssaf": null,
+   "confidence": 1.0,
+   "notes": [],
+   "verified": [
+    "Relevé lu directement dans ses colonnes Débit et Crédit, sans IA.",
+    "1 mouvement retrouvé sur le relevé, aucune ligne oubliée."
+   ]
   },
   {
    "file": "urssaf_recap.pdf",
    "doc_type": "urssaf_recap",
    "issuer": {
-    "name": "Clara EXEMPLAIRE",
-    "activity": "Consultante (BNC)",
-    "siret": "000 000 000 00000"
+    "name": "",
+    "activity": "",
+    "siret": "00000000000000"
    },
    "invoice": null,
    "bank": null,
@@ -196,7 +296,11 @@
     ]
    },
    "confidence": 1.0,
-   "notes": []
+   "notes": [],
+   "verified": [
+    "Chiffre d'affaires lu ligne par ligne : chaque montant est imprimé à côté de sa catégorie ou de sa période.",
+    "Montants retrouvés dans le document."
+   ]
   }
  ]
 }
