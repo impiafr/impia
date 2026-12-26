@@ -2,13 +2,13 @@
 
 The dossier used here is full of markers (a name, a label, an amount, an IBAN). The tests then look for them where
 they must never be: on the disk, in the logs, in the counters, in an error message, in what is sent to the model.
-SECURITY.md lists the promises; the last test keeps that list and this file in step."""
-import contextlib, io, json, logging, os, re, socket, sys, unittest
+.github/SECURITY.md lists the promises and names the test of each."""
+import contextlib, gc, io, json, logging, os, re, socket, sys, unittest, urllib.error
 from pathlib import Path
 from unittest import mock
 from fastapi.testclient import TestClient
 
-from app.test_api import Base, CASES, ROOT, client, index, pages_pdf, upload
+from app.test_api import Base, CASES, ROOT, client, index, mixed_pdf, pages_pdf, upload
 from pipeline.schema import Document
 
 NAME, LABEL, AMOUNT = "Zorglubine", "VIR QUETZALCOATL", "4 321,09"
@@ -112,6 +112,26 @@ class Promises(Base):
             everything()
         for text in (said.getvalue(), said_when_down.getvalue()):
             self.assertEqual([m for m in MARKERS if m in text], [])
+
+    def test_the_logs_say_which_endpoint_failed_and_how_but_nothing_of_the_document(self):
+        """A wrong key, an empty account and a model that does not exist all end in the same sentence for the user."""
+        def endpoint(status):
+            def fake_open(req, timeout=None):
+                if "counters" in req.full_url:
+                    return contextlib.nullcontext(io.BytesIO(b"[]"))
+                if status != 200:
+                    raise urllib.error.HTTPError(req.full_url, status, LETTER, {}, io.BytesIO(LETTER.encode()))
+                return contextlib.nullcontext(io.BytesIO(json.dumps({"choices": [{"message": {"content": LETTER}}]}).encode()))
+            return mock.patch("urllib.request.urlopen", fake_open)
+        letter, scan = pages_pdf(1, LETTER), mixed_pdf((1, ""))
+        for data, status, cause in ((letter, 401, "ModelNotConfigured: model HTTP 401"), (letter, 402, "ModelNotConfigured: model HTTP 402"), (letter, 404, "ModelNotConfigured: model HTTP 404"),
+                                    (letter, 400, "NotRead: model HTTP 400"), (letter, 429, "ModelUnavailable: model HTTPError 429"), (letter, 503, "ModelUnavailable: model HTTPError 503"),
+                                    (letter, 200, "NotRead: no usable answer"), (scan, 402, "ModelNotConfigured: OCR HTTP 402"), (scan, 200, "ModelUnavailable: OCR KeyError")):
+            with endpoint(status), mock.patch("time.sleep"), logs() as said:
+                upload(name="secret-dossier.pdf", data=data)
+                gc.collect()                              # Python prints an error of the endpoint that nobody closed, with its text
+            self.assertIn(f"[impia] {cause}\n", said.getvalue())
+            self.assertEqual([m for m in MARKERS if m in said.getvalue()], [])
 
     def test_an_error_message_never_quotes_the_document(self):
         _, model = model_answer()

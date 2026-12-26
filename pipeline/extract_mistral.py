@@ -232,32 +232,6 @@ def _post(url: str, body: dict, pick, patience: float):
     raise ModelUnavailable(f"{who} {type(last).__name__} {getattr(last, 'code', '')}".strip() if last else f"{who}, time budget exhausted")
 
 
-_SIDES = [re.compile(rf"(?:{words})\b.{{0,15}}") for words in ("debits?|sorties?|retraits?|depenses?|argent sortant", "credits?|entrees?|versements?|recettes?|argent entrant")]
-
-
-def _set_in_columns(markdown: str, titles: list[str]) -> str:
-    """An OCR page with its tables laid out in columns, as on a typed page, so that the statement reader finds what is under Débit and what
-    is under Crédit. `titles` remembers the last row that names both: a statement may print it on its first page only."""
-    out, table = [], []
-    for line in [*markdown.splitlines(), ""]:
-        row = line.strip()
-        if row.startswith("|"):
-            cells = [" ".join(re.sub(r"<br ?/?>|\*\*", " ", c).split()) for c in row.removeprefix("|").removesuffix("|").split("|")]
-            table += [cells] if any(c.strip("-:") for c in cells) else []
-            continue
-        if table:
-            named = next((r for r in table if all(any(side.fullmatch(fold(c)) for c in r) for side in _SIDES)), None)
-            if named:
-                titles[:] = named
-            elif len(titles) == len(table[0]) and any(_DATED_LINE.match(r[0]) for r in table):
-                table.insert(0, titles)
-            widths = [max(len(r[i]) for r in table if i < len(r)) for i in range(max(map(len, table)))]
-            out += ["   ".join(c.ljust(w) for c, w in zip(r, widths)) for r in table]
-            table = []
-        out.append(line)
-    return "\n".join(out)
-
-
 def ocr_pages(data: bytes, count: int) -> list[str]:
     """Text of each of the first `count` pages of a PDF, through Mistral OCR: cloud only, billed per page, so the caller counts them
     first. Not exercised by the test suite against the real endpoint."""
@@ -268,8 +242,8 @@ def ocr_pages(data: bytes, count: int) -> list[str]:
         lambda answer: {p["index"]: p["markdown"] + "" for p in answer["pages"]}, 120)
     if not read.keys() >= set(pages):
         raise NotRead("the OCR answer lacks a page")
-    columns, titles = StatementReader(), []
-    return [normalise_amounts(columns.rewrite(_set_in_columns(read[n], titles)) or read[n]) for n in pages]
+    columns = StatementReader()
+    return [normalise_amounts(columns.markdown_text(read[n])) for n in pages]
 
 
 def ocr_pdf(data: bytes, n_pages: int | None = None) -> str:
@@ -328,11 +302,14 @@ def extract(path: str) -> Document:
     return doc
 
 
+_DECLARED = re.compile(r"historique\s+de\s+mes\s+d\S{1,2}clarations", re.I)          # an URSSAF page: a table of payments between two months is no reason to cut it
+
+
 def extract_from_text(text: str, name: str) -> Document:
     """A Document from already-extracted text (the app receives bytes and never touches the disk): by code when the
     statement's columns say everything, by the model otherwise."""
     name = name[:200]
-    text, left_out = without_side_tables(text)
+    text, left_out = (text, []) if _DECLARED.search(text) else without_side_tables(text)
     doc = (statement_reader.read(text, name) or invoice_reader.read(text, name)
            or urssaf_reader.read(text, name) or _ask_model(text, name))
     if left_out and doc.doc_type == "bank_statement":

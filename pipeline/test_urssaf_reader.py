@@ -665,6 +665,12 @@ class RealWording(unittest.TestCase):
         d = read(RECEIPT)
         self.assertEqual((declared(RECEIPT), d.urssaf.year, d.urssaf.versement_liberatoire, d.notes), ([("M12", "BNC", 2185.0)], 2026, True, []))
 
+    def test_a_history_with_a_table_of_pending_payments_keeps_its_months(self):
+        page = WEB_PAGE.replace("Février 2026", "Paiements en attente\nDate | Montant | Mode\n30/04/2026 | 660.00 EUR | Télépaiement\nFévrier 2026")
+        with mock.patch.object(extract_mistral, "_ask_model", return_value=Document("h.pdf", "other")) as model:
+            extract_mistral.extract_from_text(page, "h.pdf")
+        self.assertIn("Janvier 2026", model.call_args.args[0])
+
     def test_the_web_page_of_the_declarations(self):
         self.assertEqual(declared(WEB_PAGE), [("M3", "UNKNOWN", 2400.0), ("M2", "UNKNOWN", 0.0), ("M1", "UNKNOWN", 1200.0)])
         printed = WEB_PAGE.replace("Février 2026", "https://www.autoentrepreneur.urssaf.fr/portail/declarations 1/2\n11/01/2027 10:32 Historique de mes déclarations\nFévrier 2026")

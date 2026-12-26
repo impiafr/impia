@@ -27,11 +27,10 @@ from datetime import date, timedelta
 from itertools import groupby
 from .checks import NOT_A_ROW, Balance, balance_lines, printed_amounts, printed_rows
 from .dates import fold, is_iso_day, parse_date
+from .schema import MONEY_IN, MONEY_OUT
 
 DEBIT, CREDIT, BALANCE = "débit", "crédit", "solde"
-_SIDES = ((DEBIT, r"debits?|argent sortant|sortant|sorties?|retraits?|depenses?|outgoing|money out|paid out|withdrawals?"),
-          (CREDIT, r"credits?|argent entrant|entrant|entrees?|versements?|depots?|encaissements?|recettes?|incoming|money in|paid in|deposits?"),
-          (BALANCE, r"soldes?|solde progressif|balance"))
+_SIDES = ((DEBIT, MONEY_OUT), (CREDIT, MONEY_IN), (BALANCE, r"soldes?|solde progressif|balance"))
 _HEADS = [(side, re.compile(rf"(?:{words})(?: ?\(?(?:en )?(?:€|¤|eur|euros?)\)?)?")) for side, words in _SIDES]
 SIDE_WORDS = [re.compile(rf"\b(?:{words})\b") for side, words in _SIDES[:2]]
 _THIN_SPACE = re.compile("[\u2000-\u200a\u205f]")                             # inside an amount, in some fonts: read as another separator, « 1 234,56 » would lose its thousands
