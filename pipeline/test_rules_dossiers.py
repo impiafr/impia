@@ -3,7 +3,7 @@ discount lines. Seam: rules.compute, schema.document_from_dict, extract_mistral.
 import unittest
 from pipeline.schema import Document, Issuer, Invoice, InvoiceLine, BankStatement, BankLine, UrssafRecap, UrssafQuarter, document_from_dict
 from pipeline import rules, extract_mistral
-from pipeline.dates import parse_date
+from pipeline.dates import is_iso_day, parse_date
 
 ISS = Issuer("Clara EXEMPLAIRE", "Consultante (BNC)", "")
 
@@ -29,8 +29,8 @@ class GroupedTransfer(unittest.TestCase):
         res = rules.compute(docs, 2026, vl=False)
         self.assertEqual(res.boxes, {"5HQ": 300.0})
         self.assertEqual(sorted(round(r.amount_ht, 2) for r in res.receipts), [100.0, 200.0])
-        told = [f for f in res.flags if "règle 2 factures" in f]
-        self.assertEqual(len(told), 1, res.flags)
+        told = [f for f in res.info if "règle 2 factures" in f]
+        self.assertEqual(len(told), 1, res.info)
         self.assertIn("réparti par facture", told[0])
         self.assertFalse(any("Montant encaissé retenu" in f for f in res.flags), res.flags)
 
@@ -99,6 +99,19 @@ class Dates(unittest.TestCase):
         self.assertEqual(res.boxes, {"5HQ": 100.0})
         self.assertTrue(any(f.startswith("1 mouvement bancaire à date illisible") for f in res.flags), res.flags)
 
+    def test_a_day_that_no_calendar_has_is_unreadable_like_any_other(self):
+        """« 13/01 » read as the 1st of month 13: the line is not dated, whatever else is in the pile."""
+        self.assertEqual([is_iso_day(d) for d in ("2026-01-13", "2028-02-29", "2026-13-01", "2026-02-30", "2026-00-10", "0000-00-00", "2026-01-13\n", "", None)], [True, True] + [False] * 7)
+        for day in ("2026-13-01", "2026-02-30", "2026-00-10"):
+            with self.subTest(day):
+                res = rules.compute([inv("F-1", "2026-03-01", "PME", 100.0), bank(("2026-03-20", "VIR PME F-1", 100.0), (day, "VIR PME AUTRE", 50.0)),
+                                     urssaf([("M3", 100.0), ("T2", 0.0)], vl=True)], 2026)
+                self.assertEqual(sum(res.boxes.values()), 100.0)
+                self.assertTrue(any(f.startswith("1 mouvement bancaire à date illisible") for f in res.flags), res.flags)
+        res = rules.compute([inv("F-7", "2026-13-01", "PME", 500.0)], 2026)
+        self.assertEqual(res.boxes, {"5HQ": 500.0})
+        self.assertTrue(any(f.startswith("F-7 : date « 2026-13-01 » non reconnue") for f in res.flags), res.flags)
+
     def test_quarter_is_tolerant(self):
         self.assertEqual(rules.quarter("2026-08-30"), "T3")
         self.assertIsNone(rules.quarter("mi-mars"))
@@ -162,8 +175,8 @@ class PlatformPayouts(unittest.TestCase):
                 bank(("2026-03-08", "VIR STRIPE PAYOUT F-7", 984.75))]
         res = rules.compute(docs, 2026, vl=False)
         self.assertEqual(res.boxes, {"5HQ": 1000.0})
-        told = [f for f in res.flags if "F-7" in f and "commission" in f]
-        self.assertEqual(len(told), 1, res.flags)
+        told = [f for f in res.info if "F-7" in f and "commission" in f]
+        self.assertEqual(len(told), 1, res.info)
         self.assertIn("15,25 €", told[0])
         self.assertFalse(any("Montant encaissé retenu" in f for f in res.flags), res.flags)
 

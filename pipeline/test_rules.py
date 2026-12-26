@@ -142,27 +142,27 @@ class Duplicates(unittest.TestCase):
         docs.append(invoice("K-1", "2026-01-20", "PME", 2000.0, category="BNC", issuer=BNC))     # the PDF and its scan
         res = rules.compute(docs, 2026)
         self.assertEqual(res.boxes, {"5HQ": 3500.0})
-        self.assertTrue(any(f == "K-1 : déposée 2 fois, comptée une fois." for f in res.flags), res.flags)
+        self.assertIn("K-1 : déposée 2 fois, comptée une fois.", res.info)
 
     def test_two_invoices_with_the_same_number_but_different_amounts_both_count(self):
         docs = bnc_dossier()
         docs.append(invoice("K-1", "2026-01-20", "PME", 999.0, category="BNC", issuer=BNC))
         res = rules.compute(docs, 2026)
-        self.assertFalse(any("déposée" in f for f in res.flags), res.flags)
+        self.assertFalse(any("déposée" in f for f in res.flags + res.info), res.flags)
 
     def test_overlapping_statements_count_each_movement_once(self):
         docs = bnc_dossier()
         docs.append(Document("janvier.pdf", "bank_statement", BNC, bank=BankStatement(2026, [BankLine("2026-02-05", "VIR PME K-1", 2000.0)])))
         res = rules.compute(docs, 2026)
         self.assertEqual(res.boxes, {"5HQ": 3500.0})
-        self.assertTrue(any(f.startswith("1 mouvement présent dans plusieurs relevés") for f in res.flags), res.flags)
+        self.assertTrue(any(f.startswith("1 mouvement présent dans plusieurs relevés") for f in res.info), res.info)
 
     def test_a_same_day_repeat_inside_one_statement_is_real(self):
         docs = [Document("b", "bank_statement", BNC, bank=BankStatement(2026, [
             BankLine("2026-03-03", "CB SUMUP CLIENT", 40.0), BankLine("2026-03-03", "CB SUMUP CLIENT", 40.0)]))]
         res = rules.compute(docs, 2026)
         self.assertEqual(res.boxes, {"5HQ": 80.0})
-        self.assertFalse(any("plusieurs relevés" in f for f in res.flags), res.flags)
+        self.assertFalse(any("plusieurs relevés" in f for f in res.flags + res.info), res.flags)
 
 
 class FrenchWording(unittest.TestCase):

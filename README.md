@@ -25,6 +25,7 @@
 - **Lit** vos factures, avoirs, relevés et exports bancaires (PDF, CSV, Excel) et vos récapitulatifs URSSAF.
 - **Calcule** le chiffre d'affaires **encaissé** de l'année, hors TVA, avant abattement, et indique la case qui correspond à votre situation : 5KO / 5KP / 5HQ, ou 5TA / 5TB / 5TE avec versement libératoire.
 - **Signale** ce qui ne colle pas : versement libératoire dans la mauvaise case, montant TTC au lieu de HT, facture de décembre payée en janvier, avoir non déduit, écart avec vos déclarations URSSAF.
+- **Peut laisser de côté un crédit sans facture** quand rien n'y montre une vente (virement d'un proche, dépense partagée, salaire) : la somme est alors citée, le plus souvent avec une question, jamais effacée. C'est une lecture automatique, à vérifier.
 - **Montre ses sources** : chaque euro du résultat renvoie à un document et à une date.
 
 Impia ne déclare rien à votre place et **ne constitue pas un conseil fiscal** : vous vérifiez, puis vous déclarez vous-même sur impots.gouv.fr. État : **en développement**, pas encore ouvert au public.

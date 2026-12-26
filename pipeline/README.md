@@ -52,7 +52,7 @@ Expect it to be slower (a few seconds per document) and less accurate than `mist
 - `report.py`: the récapitulatif the user receives, as HTML (print to PDF from the browser):
   `python -m pipeline.report testset/predictions_baseline.json 08_urssaf_ecart out/recap_08.html`
 - `extract_mistral.py` normalises French amounts (`2 250,00 €` → `2250.00 EUR`) before the model sees them; small models misread thousands separators.
-- Rules: a single-activity issuer gets one category for every line (the declared activity wins over the model's per-line guess); only mixed activities use line classification.
+- Rules: goods and labour billed on separate lines go to separate boxes when each makes a real share of the turnover (5 %). Below that, everything follows the main activity, and a point to check says so.
 
 - Extraction cache: every model answer is stored in `pipeline/.cache/` keyed by file + model + prompt. Re-running the rules costs nothing; change the prompt or the model and the cache misses. `IMPIA_NO_CACHE=1` to force.
 - Bank lines come only from documents typed `bank_statement`; a `bank` block hallucinated on an invoice is dropped. Bank line signs: the printed Débit / Crédit column when there is one, else the model's `direction` field plus a keyword safety net (CB, PRLV, VIR SORTANT… are debits).
@@ -68,6 +68,8 @@ Expect it to be slower (a few seconds per document) and less accurate than `mist
 - Real-dossier traps (2026-12-19): the activity is read on the documents when the user does not answer, and the result says where it came from (`activity_source`); every file is accounted for (`documents`, shown as « Documents lus »); duplicate invoices and overlapping statements count once; one transfer naming several invoices is split per invoice (never more than the bank received); a line matched by amount is never given to two invoices; all URSSAF documents of a dossier are merged (four quarterly PDFs = one annual); dates are normalised at the schema boundary (`pipeline/dates.py`) and an unreadable date is said, not turned into « hors année »; a bare « VIR » label is never forced to credit; URSSAF / DGFIP / CAF credits are refunds, not turnover; negative invoice lines (remise, acompte déjà versé) subtract; one receipt per invoice and category. Flags and exclusions use French amounts and dates.
 - Report hardening (2026-10-14, after a worst-case pass): counts per box, non-ISO dates shown raw and marked, negative year totals never become a box (rules flag them), long bank labels wrap, boxes stack under 480 px, empty year and unknown box/category states, excluded movements in their own collapsed section, warnings sorted by écart (largest first), `render(result, generated=...)`. Tests: `python -m unittest discover -s pipeline -t .` (seams: `report.render`, `rules.compute`).
 - Scores (2026-10-12, Mistral 7B local): v1 10/10, v2 4/4. The model still misreads multi-line invoice totals sometimes; the cash-basis rule (bank amount wins when matched) makes that harmless whenever a statement is present.
+
+- Whole invented years (`testset/years.py`): invoices and statements of eight trades with their right answer, given straight to `rules.py`. The tests run the first ones; `python testset/years.py 50` runs 50 years of each trade and names the ones that are wrong.
 
 ## Not done yet
 

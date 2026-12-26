@@ -174,6 +174,12 @@ def _period(printed: str, year: int) -> str | None:
     return next((f"M{n}" for start, n in FR_MONTHS if rest.isalpha() and rest.startswith(start)), None)
 
 
+# The words that say which way the money went, folded: above a column of a statement (statement_columns.py) and in the answer of the model.
+MONEY_OUT = r"debits?|argent sortant|sortant|sorties?|retraits?|depenses?|outgoing|money out|paid out|withdrawals?"
+MONEY_IN = r"credits?|argent entrant|entrant|entrees?|versements?|depots?|encaissements?|recettes?|incoming|money in|paid in|deposits?"
+_OUT, _IN = re.compile(rf"(?:deb\w*|out|{MONEY_OUT})\b|-"), re.compile(rf"(?:cred\w*|in|{MONEY_IN})\b|\+")
+
+
 def document_from_dict(d: dict, file: str = "") -> Document:
     """Build a Document from the JSON an LLM returns (tolerant to missing keys and to a type for another, never to a doubtful amount)."""
     inv = d.get("invoice") or None
@@ -204,15 +210,19 @@ def document_from_dict(d: dict, file: str = "") -> Document:
     if bank:
         if len(bank.get("lines") or []) > MAX_BANK_LINES:
             raise ValueError(f"relevé de plus de {MAX_BANK_LINES} lignes")
-        lines = []
+        lines, unknown = [], []
         for l in bank.get("lines") or []:
-            amt = _num(l.get("amount", 0) or 0)
-            direction = _txt(l.get("direction"), 20).lower()
-            if direction.startswith("deb") or direction.startswith("déb"):
+            amt, direction = _num(l.get("amount", 0) or 0), fold(_txt(l.get("direction"), 20)).strip()
+            if _OUT.match(direction):
                 amt = -abs(amt)
-            elif direction.startswith("cred") or direction.startswith("créd"):
+            elif _IN.match(direction):
                 amt = abs(amt)
             lines.append(BankLine(_date_txt(l.get("date")), _txt(l.get("label")), amt))
+            if direction and amt and not (_OUT.match(direction) or _IN.match(direction)):
+                unknown.append(lines[-1])
+        if unknown:
+            doc.doubt(f"Entrée ou sortie d'argent non reconnue pour {plural(len(unknown), 'mouvement')} (« {unknown[0].label[:40]} » {eur(abs(unknown[0].amount))}"
+                      f"{'…' if len(unknown) > 1 else ''}) : à vérifier sur l'original.")
         doc.bank = BankStatement(_year(bank.get("year")), lines)
     if ur:
         if len(ur.get("quarters") or []) > MAX_QUARTERS:

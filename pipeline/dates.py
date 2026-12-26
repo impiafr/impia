@@ -6,7 +6,7 @@ strings; whatever cannot be read stays raw and is reported as « date non reconn
 """
 from __future__ import annotations
 import re, unicodedata
-from datetime import datetime
+from datetime import date, datetime
 
 TIME_FORMATS = ("%Y-%m-%d", "%Y/%m/%d", "%d/%m/%y", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M",
                 "%d/%m/%Y %H:%M:%S", "%d/%m/%Y %H:%M", "%d-%m-%Y %H:%M:%S", "%d-%m-%Y %H:%M")
@@ -27,7 +27,11 @@ def fold(s: str) -> str:
 
 
 def is_iso_day(s: str) -> bool:
-    return bool(ISO_DAY.match(s or ""))
+    """'2026-02-28', a day of the calendar: '2026-02-31' has the shape of one and was counted."""
+    try:
+        return bool(ISO_DAY.match(s or "") and date.fromisoformat(s))
+    except ValueError:
+        return False
 
 
 def parse_date(s: str, month_first: bool = False) -> str | None:
