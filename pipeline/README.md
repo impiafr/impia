@@ -52,7 +52,7 @@ Expect it to be slower (a few seconds per document) and less accurate than `mist
 - `report.py`: the récapitulatif the user receives, as HTML (print to PDF from the browser):
   `python -m pipeline.report testset/predictions_baseline.json 08_urssaf_ecart out/recap_08.html`
 - `extract_mistral.py` normalises French amounts (`2 250,00 €` → `2250.00 EUR`) before the model sees them; small models misread thousands separators.
-- Rules: goods and labour billed on separate lines go to separate boxes when each makes a real share of the turnover (5 %). Below that, everything follows the main activity, and a point to check says so.
+- Rules: goods and labour billed on separate lines go to separate boxes when each makes a real share of the turnover (5 %), even if the Urssaf papers show only one activity: one question then gives both amounts. Two exceptions: the activity chosen on the page wins, and small sales beside a liberal activity declared alone stay in its box. Below 5 %, everything follows the main activity.
 
 - Extraction cache: every model answer is stored in `pipeline/.cache/` keyed by file + model + prompt. Re-running the rules costs nothing; change the prompt or the model and the cache misses. `IMPIA_NO_CACHE=1` to force.
 - Bank lines come only from documents typed `bank_statement`; a `bank` block hallucinated on an invoice is dropped. Bank line signs: the printed Débit / Crédit column when there is one, else the model's `direction` field plus a keyword safety net (CB, PRLV, VIR SORTANT… are debits).

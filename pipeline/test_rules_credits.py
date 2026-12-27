@@ -409,7 +409,9 @@ class GoodsAndLabour(Base):
         res = bills("Artisan plombier", work, goods, answer="Prestations de services (BIC prestations)")
         self.assertEqual(res.boxes, {"5KP": 1000.0})
         self.told(res.flags, "400,00", "5KO", "à vérifier")
-        self.assertEqual(bills("Artisan plombier", work, goods, urssaf=[("T1", "BIC_SERVICES", 1000.0)]).boxes, {"5KP": 1000.0})
+        res = bills("Artisan plombier", work, goods, urssaf=[("T1", "BIC_SERVICES", 1000.0)])          # one category declared for both: the lines have their boxes, and it is asked (test_rules_unsaid)
+        self.assertEqual(res.boxes, {"5KP": 600.0, "5KO": 400.0})
+        self.told(res.flags, "1 000,00 €", "400,00", "5KO", "corriger", "à vérifier")
         self.assertEqual(bills("Artisan plombier", work, goods, urssaf=[("T1", "BIC_SERVICES", 700.0), ("T1", "BIC_VENTES", 300.0)]).boxes, {"5KP": 600.0, "5KO": 400.0})
 
     def test_who_only_carries_or_cleans_is_not_asked(self):

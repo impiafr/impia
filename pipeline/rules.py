@@ -4128,10 +4128,19 @@ class _Placement:
     unplaced: list = field(default_factory=list)    # (invoice number, None for a credit without an invoice, amount, day, where it was put)
     loose: list = field(default_factory=list)       # (invoice number, amount, day) for a discount or a fee without a category on an invoice with sales and services
     other: dict = field(default_factory=lambda: defaultdict(list))      # {category that is not `one`: [(invoice number, amount, day)]}
+    unsaid: str = ""        # category of a real share of the lines (SECOND_ACTIVITY_FROM) that the declarations do not show: asked once (_unsaid_flag)
+    follows: bool = False   # the boxes follow the lines, and not the declarations or the answer, which show one activity
+    said: str = ""          # the category that was declared
+    papers: str = ""        # « 8 000,00 € en prestations BIC »
+    instead: str = ""       # what is said about the answer when none of these lines was cashed
+    beside: list = field(default_factory=lambda: [0.0])     # [€ of these lines placed with the rest]
 
     def line(self, doc: Document, line, amount: float, day: str) -> str:
         number, category, nature = doc.invoice.number, line.category, self.second.get(id(doc))
         extra = ACCESSORY.match(_fold(line.label))
+        if self.unsaid and not self.follows and category in BOXES and not extra and (category == "BIC_VENTES") == (self.unsaid == "BIC_VENTES"):
+            self.beside[0] += amount
+            return self.one
         if self.split or not self.one:
             holds = self.holds.get(id(doc))
             discount, both = amount < 0 and not doc.invoice.is_credit_note, len({c == "BIC_VENTES" for c in holds or ()}) > 1
@@ -4163,7 +4172,7 @@ class _Placement:
 
     def nature(self, d: Document, day: str = "") -> tuple[dict, bool]:
         """({category: amount}, was every category read?) for a payment of this day. On a copy of the lists: nothing is said twice."""
-        mind, amounts = replace(self, unplaced=[], loose=[], other=defaultdict(list)), defaultdict(float)
+        mind, amounts = replace(self, unplaced=[], loose=[], other=defaultdict(list), beside=[0.0]), defaultdict(float)
         for l in d.invoice.lines:
             amount = -abs(l.amount_ht) if d.invoice.is_credit_note else l.amount_ht
             amounts[mind.line(d, l, amount, day or d.invoice.date)] += amount
@@ -4232,6 +4241,20 @@ def _choose_category(res: Result, docs: list[Document], invoices: list[Document]
     shown = lambda c, a: abs(sum(l.amount for l, _ in credits) - sum(declared.values())) < 1 or abs(a - (goods if c == "BIC_VENTES" else work)) < 1 or all(round(q.amount) in came for q in recap.quarters if q.category == c and q.amount >= 1)          # the bank for the whole year, the invoices, or the bank for each period
     main = [c for c, a in declared.items() if a >= SECOND_ACTIVITY_FROM * sum(declared.values()) or shown(c, a)]
     one, mixed, told = _activity_category(answer or ""), _activity_is_mixed(answer or ""), set()
+    # A declaration that shows one activity does not undo the lines of another: « lorsque l'activité d'une entreprise se rattache à plusieurs catégories d'activités » (§ 70) « s'applique notamment aux
+    # entrepreneurs du secteur du bâtiment qui fournissent non seulement la main-d'œuvre, mais aussi les matériaux ou matières premières entrant à titre principal dans l'ouvrage qu'ils réalisent » (§ 90),
+    # and not to who « ne fournit que les produits accessoires ou ingrédients »: BOI-BIC-DECLA-10-10-20, 19/08/2026. Goods that only extend a liberal work stay with it: « une seule et même profession ou activité
+    # dont l'objet non commercial est prédominant » (BOI-BNC-CHAMP-10-20, 06/07/2016). Asked in every case.
+    periods, showed, by_answer = {q.quarter for q in _declared_periods(docs, res.year)}, Counter(), one in BOXES
+    for d, l in ((d, l) for d in invoices for l in d.invoice.lines if l.category in BOXES and not ACCESSORY.match(_fold(l.label)) and not _missing_period(d.invoice.date, periods)):
+        showed[l.category == "BIC_VENTES"] += -abs(l.amount_ht) if d.invoice.is_credit_note else l.amount_ht
+    sides = {c == "BIC_VENTES" for c in (main if not (mixed or text_mixed) or one in BOXES else declared) if declared[c] >= 1} if all(q.category in BOXES or q.amount < 1 for q in (recap.quarters if recap else ())) else set()
+    share = max(0.0, showed[True not in sides]) / showed.total() if len(sides) == 1 and showed.total() > 0 else 0.0
+    if by_answer and share > 1 - SECOND_ACTIVITY_FROM and (one == "BIC_VENTES") == (True not in sides):
+        share = 0.0                 # the answer and the lines agree, and what was declared is said below
+    unsaid = "" if share < SECOND_ACTIVITY_FROM else "BIC_VENTES" if True not in sides else max(("BIC_SERVICES", "BNC"), key=lambda c: read[c])
+    follows = bool(unsaid) and not by_answer and (mixed or text_mixed or len(main) > 1 or share <= 1 - SECOND_ACTIVITY_FROM and not (main[0] == "BNC" and share < 0.5))
+    instead = ""
     craft, liberal = (bool(r.search(re.sub(r"\bartisan peintre", "artisan", _fold(text)))) for r in (_CRAFTS, _LIBERAL))
 
     def doubt(cat: str) -> str:
@@ -4256,7 +4279,9 @@ def _choose_category(res: Result, docs: list[Document], invoices: list[Document]
             # « Prestations » is also what a liberal profession answers. The reverse says nothing: a reader takes any service for BIC.
             found = f"vos factures se lisent comme du BNC ({code('BNC')})"
         if found and not mixed:
-            res.flags.append(f"Vous avez indiqué « {answer} » ; {found}. Les cases suivent votre réponse : vérifiez-la avant de déclarer.")
+            instead = f"Vous avez indiqué « {answer} » ; {found}. Les cases suivent votre réponse : vérifiez-la avant de déclarer."
+            if not unsaid:
+                res.flags.append(instead)
             told = set(against) or {text_cat}
     else:
         one, mixed = text_cat, text_mixed
@@ -4266,11 +4291,15 @@ def _choose_category(res: Result, docs: list[Document], invoices: list[Document]
             res.info.append(f"Deux catégories déclarées à l'URSSAF en {res.year} ({', '.join(CAT_LABEL[c] for c in main)}) : chaque ligne de facture est placée selon sa nature.")
         elif main and not mixed:
             one = main[0]
-            if doubt(one):
+            if unsaid and share > 1 - SECOND_ACTIVITY_FROM and doubt(one):
+                unsaid = ""         # the header contradicts the declaration as well: one question
+            if unsaid and not (said & {"BIC", "BNC"} & AGAINST[one] or one == "BNC" and craft and not liberal):
+                pass
+            elif doubt(one):
                 res.flags.append(f"{doubt(one)} ; {paper(main)}. Les cases suivent le document URSSAF : à vérifier avant de déclarer.")
             elif text_cat != one:
                 res.info.append(f"Catégorie {CAT_LABEL[one]} ({code(one)}) : lue sur votre document URSSAF {res.year}.")
-            if len(declared) > 1:
+            if len(declared) > 1 and not unsaid:
                 res.flags.append(f"Aussi {paper(list(declared)[1:])}. Tout est placé en {code(one)} : à vérifier avant de déclarer.")
         elif one not in BOXES and not mixed:
             res.activity_source = "unknown"
@@ -4324,9 +4353,38 @@ def _choose_category(res: Result, docs: list[Document], invoices: list[Document]
     return _Placement(one="" if mixed or one not in BOXES else one, mixed=mixed, services="" if len(kinds) > 1 else service,
                       fallback="BIC_VENTES" if goods > work and not mixed else service, usual="BIC_VENTES" if heavier else service, names=names, buys=buys, guessed=mixed and not written,
                       works_on=vocabulary.of_trades(tuple(trades), services=True),
-                      settled={q.quarter for q in _declared_periods(docs, res.year) if q.category in BOXES},
-                      split=res.activity_source == "documents" and ((goods if one == "BIC_VENTES" else work) > 0 if main else both),
-                      told=told, second=second, holds=holds, goods=goods > 0, read=lines if agreed else set(), both_written=both_written, serves=serves, by_trade=by_trade)
+                      settled=set() if follows else {q.quarter for q in _declared_periods(docs, res.year) if q.category in BOXES},
+                      split=follows or res.activity_source == "documents" and ((goods if one == "BIC_VENTES" else work) > 0 if main else both),
+                      told=told, second=second, holds=holds, goods=goods > 0, read=lines if agreed else set(), both_written=both_written, serves=serves, by_trade=by_trade,
+                      unsaid=unsaid, follows=follows, said=main[0] if unsaid else "", papers=" et ".join(f"{_eur(a)} en {CAT_LABEL[c]}" for c, a in declared.items()), instead=instead)
+
+
+def _unsaid_flag(res: Result, place: _Placement, code) -> str:
+    """The one question about an activity that the invoices show and the declarations do not: both amounts, both boxes, which ones were filled, and that the declaration may be wrong."""
+    goods, whole = place.unsaid == "BIC_VENTES", sum(res.boxes.values())
+    other = (res.boxes.get(code("BIC_VENTES"), 0.0) if goods else whole - res.boxes.get(code("BIC_VENTES"), 0.0)) if place.follows else place.beside[0]
+    rest, mine = whole - other, lambda c: f"{'du' if c == 'BNC' else 'des'} {CAT_LABEL[c]}"
+    new = place.unsaid if not place.follows or goods or not place.services else place.services
+    if other < 1:
+        return place.instead
+    declared = f"vos déclarations URSSAF {res.year} ne montrent que {place.papers}"
+    if rest < (1 if place.follows else max(1, SECOND_ACTIVITY_FROM * whole)):
+        how = f"{code(new)}, comme dans vos factures" if place.follows else code(place.one) + (", d'après votre réponse" if res.activity_source == "user" else ", comme dans ces déclarations")
+        return (f"Vos factures se lisent comme {mine(new)} ({_eur(other)}, {code(new)}), et {declared} ({code(place.said)}). Tout est placé en {how}. "
+                f"Si vos factures ont raison, la case est {code(new)} et votre déclaration URSSAF est à corriger : à vérifier avant de déclarer.")
+    amounts = [(c, res.boxes[code(c)]) for c in (place.said, *(c for c in BOXES if c not in (place.said, new)), new) if res.boxes.get(code(c), 0) >= 0.005] if place.follows else [(place.said, rest), (new, other)]
+    *most, last = [f"{_eur(a)} en {CAT_LABEL[c]} ({code(c)})" for c, a in amounts]
+    both = f"{', '.join(most)} et {last}"
+    first = " : avec le versement libératoire, les cases reprennent ce qui est déclaré, donc c'est elle qui se corrige d'abord" if code(place.said).startswith("5T") else ""
+    alone = "Si tout relève d'une seule activité, tout va" if len(amounts) < 3 else "Si ces ventes font partie de votre travail, elles vont" if goods else "Si ce travail fait partie de vos ventes, il va"
+    if place.follows:
+        return (f"D'après vos factures, {both}, mais {declared}. Les cases suivent vos factures : {'des matériaux ou des produits facturés à part sont des ventes' if goods else 'un travail facturé à part est une prestation'}. "
+                f"Votre déclaration URSSAF est peut-être à corriger{first}. {alone} en {code(place.said)} : à vérifier avant de déclarer.")
+    if res.activity_source == "user":
+        return (f"Vous avez indiqué « {res.activity} ». D'après vos factures, {both}, mais {declared}. Tout est placé en {code(place.one)}, d'après votre réponse. "
+                "Si les deux activités sont justes, choisissez « Mixte » en haut de la page ; votre déclaration URSSAF est peut-être à corriger : à vérifier avant de déclarer.")
+    return (f"D'après vos factures, {both}, mais {declared}. Tout est placé en {code(place.one)} : des ventes qui prolongent un travail libéral en font partie. "
+            f"Si elles sont une activité à part, les deux cases sont à remplir et votre déclaration URSSAF est peut-être à corriger : à vérifier avant de déclarer.")
 
 
 def _placement_flags(res: Result, place: _Placement, code, split_told: bool) -> None:
@@ -4341,7 +4399,10 @@ def _placement_flags(res: Result, place: _Placement, code, split_told: bool) -> 
                            + [f"{_plural(len(alone), 'crédit')} sans facture ({_eur(sum(a for _, a, *_ in alone))})"] * bool(alone))
 
     several = lambda items: "s" if len({n or i for i, (n, *_) in enumerate(items)}) > 1 else ""
-    for nature, items in place.other.items():
+    asked = _unsaid_flag(res, place, code) if place.unsaid and res.boxes else ""
+    if asked:
+        res.flags.append(asked)
+    for nature, items in place.other.items() if not (asked and place.follows) else ():
         s, rest = several(items), "le reste de vos factures" if any(n is None and c == nature for n, _, _, c in place.unplaced) else "le reste"
         reads = f"{which(items, 'facture')} se li{'sent' if s else 't'} comme {'du' if nature == 'BNC' else 'des'} {CAT_LABEL[nature]}, placé{'' if any(n is None for n, *_ in items) else 'e'}{s} en"
         if not place.settled and len(res.boxes) > 1 and (place.both_written and place.moves(nature) if place.one else place.mixed and place.services):
@@ -5581,9 +5642,9 @@ def compute(docs: list[Document], year: int, activity: str | None = None, vl: bo
                          + (f" Non comptés, car absents : {', '.join(_period_label(p) for p in absent)}." if absent else ""))
 
     # 3. totals -> boxes. Mixed activity: the URSSAF split is the user's own; it can re-label the receipts first.
-    if place.mixed and recap:
+    if place.mixed and recap and not place.unsaid:
         _place_as_declared(res, place, recap, periods)
-    split_told = bool(place.mixed and recap) and _apply_urssaf_split(res, recap, periods)
+    split_told = bool(place.mixed and recap and not place.unsaid) and _apply_urssaf_split(res, recap, periods)
     totals = defaultdict(float)
     for r in res.receipts:
         totals[r.category] += r.amount_ht
@@ -5655,8 +5716,10 @@ def compute(docs: list[Document], year: int, activity: str | None = None, vl: bo
         if abs(sum(missing.values())) >= 1:
             res.flags.append(f"URSSAF {', '.join(_period_label(p) for p in sorted(missing, key=lambda p: int(p[1:])))} : absent{'s' if len(missing) > 1 else ''} de vos documents, "
                              f"{_eur_net(sum(missing.values()))} encaissés, non comparés. Ajoutez la déclaration de chaque période : à vérifier avant de déclarer.")
-        whole = split_told or any(q.category not in BOXES for q in recap.quarters)      # some documents print no category
-        by = lambda cat: "UNKNOWN" if whole else place.one or cat
+        # the second activity is in the total declared, or it was never declared: then the gap is its own
+        never = place.follows and abs(sum(r.amount_ht for r in compared if r.category == place.said) - sum(q.amount for q in recap.quarters if q.category == place.said)) < 1
+        whole = split_told or place.follows and not never or any(q.category not in BOXES for q in recap.quarters)      # some documents print no category
+        by = lambda cat: "UNKNOWN" if whole else cat if never else place.one or cat
         inferred = any(r.inferred_date for r in compared) or any(q.quarter == "AN" for q in recap.quarters)     # only the year can be compared
         decl_q, decl_tot, cash_tot = defaultdict(float), defaultdict(float), defaultdict(float)
         for q in recap.quarters:
@@ -5716,6 +5779,6 @@ def compute(docs: list[Document], year: int, activity: str | None = None, vl: bo
         res.comparison = _comparison(year, "year" if inferred else "quarter", (decl_tot, cash_tot) if inferred else (decl_q, cash_q), gaps, annual_ok, by, compared,
                                      [r for r in res.receipts if id(r) not in kept], [q.quarter for q in _declared_periods(docs, year)], last if at_zero else "", due, unsettled)
         if whole and place.mixed:
-            res.comparison["notes"].append("Plusieurs activités : elles sont comparées toutes ensemble, " + ("la répartition entre elles vient de vos déclarations." if split_told else "vos documents URSSAF n'indiquent pas la catégorie de chaque montant."))
+            res.comparison["notes"].append("Plusieurs activités : elles sont comparées toutes ensemble, " + ("la répartition entre elles vient de vos déclarations." if split_told else "vos documents URSSAF n'en montrent qu'une." if place.unsaid else "vos documents URSSAF n'indiquent pas la catégorie de chaque montant."))
     res.info.append("Case 5HY : ne rien y inscrire (réservée aux revenus non soumis aux cotisations).")
     return res
