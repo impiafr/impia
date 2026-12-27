@@ -15,7 +15,7 @@ from __future__ import annotations
 import contextvars, http.client, io, json, os, random, re, time, urllib.error, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pypdf import PdfReader
-from . import facturx, statement_reader
+from . import facturx, invoice_reader, statement_reader
 from .checks import check
 from .redact import redact
 from .dates import fold, parse_date
@@ -333,7 +333,7 @@ def extract_from_text(text: str, name: str) -> Document:
     statement's columns say everything, by the model otherwise."""
     name = name[:200]
     text, left_out = without_side_tables(text)
-    doc = statement_reader.read(text, name) or _ask_model(text, name)
+    doc = statement_reader.read(text, name) or invoice_reader.read(text, name) or _ask_model(text, name)
     if left_out and doc.doc_type == "bank_statement":
         doc.notes.append(f"Rubrique non comptée : {' ; '.join(left_out[:3])}. Épargne, paiements annulés ou en attente ne sont pas des recettes.")
     check(doc, text)                 # the whole text, whatever the model was given of it: what it did not see shows up as unread
