@@ -35,7 +35,7 @@ Project from this repo, **root directory = the repo root** (the function imports
 
 `pipeline/extract_csv.py` reads the exports of French banks and neobanks by column names (Qonto, Revolut Business, N26, Boursorama, Crédit-Agricole / Société-Générale / LCL shapes): Windows-1252 or UTF-8, preamble lines, headerless files, status columns, reference columns appended to the label. No model call. 30 tests in `pipeline/test_extract_csv.py`; no real export has been run through it yet.
 
-The same exports saved as Excel (`.xlsx`) go through `pipeline/extract_xlsx.py`: the workbook is opened read-only, the sheet with the most filled rows is converted cell by cell into the strings the CSV reader parses, and the rest is shared. Unreadable workbooks (corrupt, password-protected, old `.xls`) are refused with reason `unreadable`; a zip that declares more than 60 MB of XML is refused before parsing.
+The same exports saved as Excel (`.xlsx`) go through `pipeline/extract_xlsx.py`: the workbook is opened read-only, every visible sheet that holds movements is converted cell by cell into the strings the CSV reader parses, sheets that repeat others or hold something else (recap, quotes, savings) are left out, and the rest is shared. Unreadable workbooks (corrupt, password-protected, old `.xls`) are refused with reason `unreadable`; a zip that declares more than 60 MB of XML is refused before parsing.
 
 ## What the API promises
 
