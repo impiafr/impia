@@ -1,20 +1,14 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "fastapi",
   "regions": [
     "fra1"
   ],
   "functions": {
-    "app/api/index.py": {
-      "maxDuration": 60,
-      "memory": 1024
+    "app/main.py": {
+      "maxDuration": 90
     }
   },
-  "rewrites": [
-    {
-      "source": "/(.*)",
-      "destination": "/app/api/index"
-    }
-  ],
   "headers": [
     {
       "source": "/fonts/(.*)",

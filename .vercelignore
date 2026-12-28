@@ -1,0 +1,8 @@
+# What the server never reads, left out of the deployment (same syntax as .gitignore).
+# app/test_deploy.py starts the app without it.
+.github/
+testset/
+app/test_*.py
+app/smoke.py
+app/demo.py
+pipeline/test_*.py

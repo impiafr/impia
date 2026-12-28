@@ -27,6 +27,6 @@ jobs:
       - name: Engine tests (rules, readers, report)
         run: python -m unittest discover -s pipeline -t .
       - name: API tests (FastAPI TestClient, baseline extractor)
-        run: python -m unittest app.test_api
+        run: python -m unittest app.test_api app.test_deploy
       - name: Synthetic dossiers through the rules (baseline extractor, 10/10 expected)
         run: python -m pipeline.run --strict
