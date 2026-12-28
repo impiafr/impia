@@ -85,6 +85,22 @@ class Proof(unittest.TestCase):
     def test_a_single_row_proves_nothing(self):
         self.assertIsNone(moves("03/01/2026 VIR A +150,00 1 150,00\n"))
 
+    def test_without_an_opening_balance_the_movement_is_the_amount_printed_first(self):
+        for text in ("Relevé\n12/09/2026 CHEQUE 45,00 -45,00\n21/09/2026 INTERETS 0,99 -44,01\n",                       # read the other way round: -45,00 then -44,01
+                     "Relevé\n24/11/2026 VIR A 1 200,00 0,00\n13/11/2026 RETRAIT 1 200,00 -1 200,00\n"):
+            self.assertIsNone(moves(text), text)
+
+    def test_a_date_of_issue_above_the_movement_of_a_page_without_columns(self):
+        text = "Relevé du 24/06/2026 au 04/07/2026\nSolde initial 100,00\n{0}VIR A | 50.00 EUR [crédit]\n\f\n{1}VIR B\n20,00\nSolde final 170,00\n"
+        for first, second in (("2026-06-25 | ", "26/06/2026\n"), ("2026-06-25 | 2026-06-25 | ", "26/06/2026\n26/06/2026\n")):
+            self.assertEqual(moves(text.format(first, second)), [("2026-06-25", 50.0), ("2026-06-26", 20.0)])
+            self.assertIsNone(moves(text.format(first, "01/07/2026\n" + second)))
+
+    def test_the_rows_are_read_in_the_order_of_their_days(self):
+        rows = "03/01/2026 VIR A 45,00 145,00\n04/01/2026 VIR B 45,00 190,00\n05/01/2026 CB C -45,00 145,00\n"
+        self.assertIsNone(moves("Relevé\n" + rows), "from the last one up: -45 then +45")
+        self.assertEqual(moves("Relevé\nAncien solde 100,00\n" + rows + "Nouveau solde 145,00\n"), [("2026-01-03", 45.0), ("2026-01-04", 45.0), ("2026-01-05", -45.0)])
+
     def test_a_reference_printed_under_the_amount_joins_the_label(self):
         text = "03/01/2026 VIR A 150,00 1 150,00\nREF F-2026-007\n04/01/2026 VIR B +50,00 1 200,00\nSiège social, capital, page suivante\n"
         d = statement_reader.read("Ancien solde 1 000,00\n" + text + "Nouveau solde 1 200,00\n", "r.pdf")
@@ -94,6 +110,24 @@ class Proof(unittest.TestCase):
         text = COLUMNS.replace("SOLDE CREDITEUR AU 31.03.2026", "Découvert autorisé | 500.00 EUR\nSOLDE CREDITEUR AU 31.03.2026")
         self.assertEqual(len(moves(text)), 2)
         self.assertIsNone(moves("\n".join(l for l in text.splitlines() if "SOLDE" not in l)))
+
+    def holder(self, *head, label="VIR DE CAMILLE EXEMPLE"):
+        text = COLUMNS.replace("MME INES FICTIVE", "\n".join(head)).replace("VIR SEPA COOP SOLEIL F-2026-012", label)
+        return statement_reader.read(text, "r.pdf").issuer.name
+
+    def test_the_holder(self):
+        for head, name in ((["Titulaire du compte : Camille EXEMPLE - Compte pro"], "Camille EXEMPLE"), (["M OU MME EXEMPLE CAMILLE"], "M OU MME EXEMPLE CAMILLE"),
+                           (["CAMILLE EXEMPLE"], "CAMILLE EXEMPLE"), (["Exemple Camille"], "Exemple Camille"), (["EI CAMILLE EXEMPLE", "12 RUE DES PINS"], "EI CAMILLE EXEMPLE"),
+                           (["Votre conseiller", "M. PAUL CONSEIL", "MME CAMILLE EXEMPLE"], "MME CAMILLE EXEMPLE"), (["M. PAUL CONSEIL, votre conseiller"], ""),
+                           (["Agence de Testville  MME INES FICTIVE"], "MME INES FICTIVE"), (["ATELIER CAMILLE EXEMPLE"], ""),
+                           (["MME INES FICTIVE", "M. PAUL AUTRE"], ""), (["Titulaire du compte :", "Camille EXEMPLE"], "Camille EXEMPLE")):
+            self.assertEqual(self.holder(*head), name, head)
+
+    def test_what_a_transfer_quotes_is_not_always_the_holder(self):
+        self.assertEqual(self.holder("AGENCE PARIS OPERA", label="VIR OPERA DE PARIS"), "")
+        self.assertEqual(self.holder("RELEVE DE COMPTE COURANT", "COMPTE COURANT", label="VIR COMPTE COURANT"), "")
+        text = "Relevé de compte\nMontant\nVIREMENT ATELIER ROUSSEL\n03.12.2025\n+1836.50 EUR\nVIREMENT ATELIER ROUSSEL\n04.12.2025\n+71.76 EUR\nPAPETERIE\n05.12.2025\n-1.00 EUR\n"
+        self.assertEqual(statement_reader.read(text, "r.pdf").issuer.name, "", "the first movement is printed above its date")
 
     def test_savings_and_cancelled_payments_are_left_out_and_said(self):
         savings = "LIVRET A N° 0300\nSOLDE PRECEDENT AU 01/03/2026 | 2000.00 EUR\n2026-03-20 | VERSEMENT | 500.00 EUR [crédit]\nNOUVEAU SOLDE AU 31/03/2026 | 2500.00 EUR\n"

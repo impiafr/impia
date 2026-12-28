@@ -1,6 +1,7 @@
 """pipeline/checks.py: what the reader returned must be printed in the document. No model: the answers are written here."""
 import glob, os, unittest
 from pipeline import extract_baseline
+from pipeline.extract_mistral import pdf_text
 from pipeline.checks import LOW_CONFIDENCE, check, printed_amounts, printed_balances, printed_dates, printed_rows
 from pipeline.schema import document_from_dict
 
@@ -143,9 +144,82 @@ class Statements(unittest.TestCase):
         self.assertEqual(check(statement(("2026-01-05", 100), ("2026-01-05", 200), ("2026-01-06", 300)), text).notes, [])
 
     def test_a_statement_without_recognisable_rows_is_checked_figure_by_figure(self):
-        text = "Virement reçu de A, 100,00 le 05/01. Virement reçu de B, 200,00 le 06/01."
+        text = "Virement reçu de A, 100,00 le 05/01/2026. Virement reçu de B, 200,00 le 06/01/2026."
         self.assertEqual(check(statement(("2026-01-05", 100), ("2026-01-06", 200)), text).notes, [])
         self.assertIn("introuvable", check(statement(("2026-01-05", 100), ("2026-01-06", 250)), text).notes[0])
+
+    def test_the_year_that_the_statement_does_not_print_next_to_the_day(self):
+        text = "{}\n13.12 VIR A +100,00\n05.01 VIR B +50,00\n"
+        right, wrong = statement(("2025-12-13", 100), ("2026-01-05", 50)), statement(("2026-12-13", 100), ("2026-01-05", 50))
+        self.assertEqual(check(right, text.format("Relevé du 12/12/2025 au 12/01/2026")).notes, [])
+        self.assertEqual(check(wrong, text.format("Relevé du 12/12/2025 au 12/01/2026")).notes,
+                         ["Mouvement de 100,00 € lu au 13/12/2026, imprimé au 13/12/2025 : date à vérifier."])
+        doubt = check(statement(("2025-12-13", 100), ("2026-01-05", 50)), text.format("Relevé de compte"))
+        self.assertEqual(doubt.notes, ["Année non imprimée sur ce relevé pour 2 mouvements, lus en 2025 et 2026 : à vérifier, elle décide de la déclaration."])
+        self.assertEqual((doubt.verified, doubt.confidence), ([], LOW_CONFIDENCE))
+
+    def test_debits_and_credits_printed_alike_without_any_balance(self):
+        rows = "05/01/2026 VIR A 100,00\n06/01/2026 VIR B 50,00{}\n"
+        answer = lambda: statement(("2026-01-05", 100), ("2026-01-06", -50))
+        self.assertEqual(check(answer(), "Relevé\nDate Libellé Débit Crédit\n" + rows.format("")).notes,
+                         ["Sens non confirmé pour 2 mouvements, dont 100,00 € d'encaissements : ni signe, ni colonne Débit ou Crédit reconnue, ni solde sur ce relevé. À vérifier sur l'original."])
+        for text in (rows.format("-"), "Ancien solde 10,00\n" + rows.format("") + "Nouveau solde 60,00\n", "2026-01-05 | VIR A | 100.00 EUR [crédit]\n2026-01-06 | VIR B | 50.00 EUR [débit]\n"):
+            self.assertEqual(check(answer(), "Relevé\nDate Libellé Débit Crédit\n" + text).notes, [], text)
+
+    def test_a_period_is_not_the_date_of_the_first_movement(self):
+        text = "Relevé EUR\n1 décembre 2025 [GMT+01:00] - 31 décembre 2025 [GMT+01:00]\nArgent reçu de A 25 décembre 2025 | 300.00 | 100.00 EUR [crédit]\n"
+        self.assertEqual(check(statement(("2025-12-25", 100)), text).notes, [])
+
+    def test_an_amount_that_touches_the_last_number_of_its_label(self):
+        text, answer = "Relevé\n{}05/12/2025 VIR A FACTURE 12 350,00 +\n06/12/2025 CB C 20,00 -\n{}", lambda: statement(("2025-12-05", 12350), ("2025-12-06", -20))
+        self.assertEqual(check(answer(), text.format("", "")).notes, ["Montant incertain pour 1 mouvement (05/12/2025 12 350,00 €) : il touche le dernier nombre de son libellé. À vérifier sur l'original."])
+        self.assertEqual(check(answer(), text.format("Ancien solde 10,00\n", "Nouveau solde 12 340,00\n")).notes, [])
+
+    def test_the_lines_nobody_read_when_the_day_is_inside_the_label(self):
+        text = "Relevé EUR\nEnvoyé à A 26 décembre 2025 | 300.00 | 20.00 EUR [débit]\nReçu de B 25 décembre 2025 | 320.00 | 100.00 EUR [crédit]\n"
+        self.assertEqual(check(statement(("2025-12-26", -20), ("2025-12-25", 100)), text).notes, [])
+        self.assertEqual(check(statement(("2025-12-25", 100)), text).notes, ["Montants de ce relevé absents des mouvements lus (20,00 €) : soldes ou lignes oubliées, à vérifier sur l'original."])
+        plain = "Relevé EUR\n" + "".join(f"Reçu de CLIENT {n} +{n}00,00\nTransaction du {n} décembre 2025\n" for n in range(1, 10))
+        answer = [(f"2025-12-0{n}", 100 * n) for n in range(1, 10)]
+        self.assertEqual(check(statement(*answer), plain).notes, [])
+        self.assertEqual(check(statement(*answer[:4]), plain).notes, ["Montants de ce relevé absents des mouvements lus (500,00 € ; 600,00 € ; 700,00 € et 2 de plus) : soldes ou lignes oubliées, à vérifier sur l'original."])
+        self.assertEqual(check(statement(*answer[:4]), "Ancien solde 0,00\n" + plain + "Nouveau solde 1 000,00\n").notes, [], "the balances confirm that nothing is missing")
+
+    def test_a_second_movement_under_one_date_that_nobody_read(self):
+        text, unread = "05/01/2026 VIR A +100,00\nVIR B +200,00\n06/01/2026 VIR C +300,00\n", "1 ligne du relevé non lue (05/01/2026 200,00 €) : à vérifier sur l'original."
+        self.assertEqual(check(statement(("2026-01-05", 100), ("2026-01-06", 300)), text).notes, [unread])
+        self.assertEqual(check(statement(("2026-01-05", 100), ("2026-01-06", 300), ("2026-01-07", 10)), text + "VIR D +50,00\n07/01/2026 VIR E +10,00\n").notes,
+                         ["2 lignes du relevé non lues (05/01/2026 200,00 € ; 06/01/2026 50,00 €) : à vérifier sur l'original."], "on every row: not a running balance")
+
+    def test_a_running_balance_follows_the_movements(self):
+        rows = ["05/01/2026 VIR A 100,00 1 100,00\n", "06/01/2026 VIR C 300,00 1 400,00\n", "07/01/2026 VIR D 50,00 1 350,00\n"]
+        for text in ("".join(rows), "".join(reversed(rows))):
+            self.assertEqual(check(statement(("2026-01-05", 100), ("2026-01-06", 300), ("2026-01-07", -50)), text).notes, [])
+            self.assertEqual(check(statement(("2026-01-05", 100), ("2026-01-06", 300), ("2026-01-07", 50)), text).notes,
+                             ["Le solde imprimé après chaque mouvement ne suit pas les mouvements lus (07/01/2026) : ligne oubliée ou sens inversé, à vérifier sur l'original."])
+        other = "Nouveau solde 1 350,00\nCOMPTE N° 2\n05/01/2026 VIR E 20,00 60,00\n06/01/2026 VIR F 10,00 70,00\nNouveau solde 70,00\n"
+        answer = statement(("2026-01-05", 100), ("2026-01-06", 300), ("2026-01-07", -50), ("2026-01-05", 20), ("2026-01-06", 10))
+        self.assertEqual(check(answer, "".join(rows) + other).notes, [], "another account starts from another balance")
+
+    def test_only_the_debits_carry_a_sign(self):
+        text = "05/01/2026 VIR A 100,00\n06/01/2026 CB B -20,00\n07/01/2026 VIR C 30,00\n"
+        self.assertEqual(check(statement(("2026-01-05", 100), ("2026-01-06", -20), ("2026-01-07", 30)), text).notes, [])
+        self.assertEqual(check(statement(("2026-01-05", -100), ("2026-01-06", -20), ("2026-01-07", -30)), text).notes,
+                         ["Sens contraire au signe imprimé (05/01/2026 100,00 € ; 07/01/2026 30,00 €) : à vérifier sur l'original."])
+
+    def test_a_transfer_taken_back_says_nothing_of_the_other_amounts_when_the_balances_agree(self):
+        text = "Relevé\nAncien solde 100,00\n05/01/2026 CB A 20,00\n06/01/2026 VIR B 100,00\n07/01/2026 VIR B ANNULE -50,00\nNouveau solde 130,00\n"
+        self.assertEqual(check(statement(("2026-01-05", -20), ("2026-01-06", 100), ("2026-01-07", -50)), text).notes, [])
+
+    def test_the_same_amount_in_and_out_under_one_date(self):
+        text = "05/01/2026 VIR A +100,00\nCB B -100,00\n06/01/2026 VIR C +300,00\n"
+        self.assertEqual(check(statement(("2026-01-05", -100), ("2026-01-05", 100), ("2026-01-06", 300)), text).notes, [])
+
+    def test_two_accounts_whose_rows_are_not_recognised(self):
+        account = "Ancien solde {},00\nReçu de A le 5 décembre 2025 | 100,00\nEnvoyé à B le 6 décembre 2025 | 30,00\nNouveau solde {},00\n"
+        text, answer = account.format(10, 80) + account.format(500, 570), [("2025-12-05", 100), ("2025-12-06", -30)] * 2
+        self.assertEqual(check(statement(*answer), text).notes, [])
+        self.assertIn("écart de 60,00 €", check(statement(*answer[:3], ("2025-12-06", 30)), text).notes[0])
 
     def test_an_empty_answer(self):
         d = document_from_dict({"doc_type": "bank_statement", "bank": {"year": 2026, "lines": []}})
@@ -177,7 +251,8 @@ class Neutral(unittest.TestCase):
         root = os.path.join(os.path.dirname(__file__), "..", "testset", "cases")
         for path in sorted(glob.glob(os.path.join(root, "*", "*.pdf"))):
             with self.subTest(os.path.relpath(path, root)):
-                self.assertEqual(extract_baseline.extract(path).notes, [])
+                text = extract_baseline.text_of(path)                     # its columns are lost: the answer is compared with what the site gives the model
+                self.assertEqual(check(extract_baseline._parse(text, path), pdf_text(path)).notes, [])
 
 
 if __name__ == "__main__":
