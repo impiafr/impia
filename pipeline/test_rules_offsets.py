@@ -237,7 +237,7 @@ class ThePageAddsUp(Case):
 
     def test_the_list_under_each_box(self):
         text = self.page(self.boxes({"5KO": 300.0, "5KP": 1000.0}, F1, F2, AV, bank(PAID_1, PAID_2)))
-        for said in ("avoir AV-1 · déduit du virement 2026-04-05 ventes −200,00 €", "Total encaissé 2026 1 300,00 €"):
+        for said in ("avoir AV-1 · déduit du virement 05/04/2026 −200,00 €", "Total case 5KO 300,00 €", "Total case 5KP 1 000,00 €", "Total encaissé 2026 1 300,00 €"):
             self.assertIn(said, text)
 
     def test_the_question_is_among_the_points_to_check(self):

@@ -552,7 +552,7 @@ class WhatThePageSays(Labels):
         for label in ("VIR SEPA CABINET GESTION SALAIRES SARL", "VIR CLARA EXEMPLAIRE DUPONT"):
             html = report.render(self.outcome(label)[2].to_dict())
             points = html[html.index("Points à vérifier avant de déclarer"):]
-            self.assertIn(label, points[:points.index("flag info")])
+            self.assertIn(label, points[:points.index("Information")])
 
     def test_three_thousand_labels_and_very_long_ones_are_read_in_no_time(self):
         started = time.process_time()

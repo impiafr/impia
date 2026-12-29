@@ -2,74 +2,183 @@
 
   python -m pipeline.report testset/predictions_baseline.json 08_urssaf_ecart out.html
 
-Design follows the site (light, Fraunces + Figtree, one violet). Self-contained: fonts come from
-the system fallback if the web fonts aren't available, nothing is fetched. No tax advice wording:
+It answers, in this order: what to type and where in the online return, what to check before, where each amount comes from.
+Design follows the site (black, white and neutral greys, Figtree, one axis; dark on a dark screen, always light on paper).
+Self-contained: the fonts are those of the app page, the system's when the file is opened on its own. No tax advice wording:
 the page shows amounts, sources and points to check; the user declares.
 """
 from __future__ import annotations
 import json, re, sys, html
-from datetime import date
+from datetime import date, datetime
+from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
-from .rules import BOXES
+from typing import NamedTuple
 from .schema import DOUBTFUL
 
-BOX_LABELS = {
-    "5KO": "Ventes de marchandises (micro-BIC)", "5KP": "Prestations de services (micro-BIC)", "5HQ": "Recettes (micro-BNC)",
-    "5TA": "Ventes, versement libératoire", "5TB": "Prestations BIC, versement libératoire", "5TE": "Recettes BNC, versement libératoire",
-}
-BOX_CAT = {code: cat for cat, codes in BOXES.items() for code in codes}   # "5KO" -> "BIC_VENTES", "5TE" -> "BNC"
+# Form 2042-C-PRO n° 11222*28 (revenus 2025), pages 1, 3 and 6: https://www.impots.gouv.fr/sites/default/files/formulaires/2042/2026/2042_5474.pdf
+# The parts have the names the online return gives them at step 3: https://www.impots.gouv.fr/particulier/questions/comment-declarer-les-revenus-provenant-de-mon-activite-dauto-entrepreneur
+# To read again on each year's form.
+FORM_YEAR = 2026
+PERSONS = ("déclarant 1", "déclarant 2", "personne à charge")
+
+
+class Line(NamedTuple):
+    boxes: tuple          # one per person, in the order of PERSONS, like the two last fields
+    category: str
+    label: str
+    part: str
+    name: str
+    months: tuple = ()    # months of activity when under 12 (the versement libératoire part does not ask)
+    end: tuple = ()       # end of activity
+
+
+BIC, BNC, VL = "Revenus industriels et commerciaux professionnels", "Revenus non commerciaux professionnels", "Micro-entrepreneur ayant opté pour le versement libératoire"
+GOODS, SERVICES = "ventes de marchandises et assimilées", "prestations de services et locations meublées"
+BIC_MONTHS_END = ("5DB", "5EB", "5FB"), ("5BF", "5BI", "5BH")
+FORM = (
+    Line(("5KO", "5LO", "5MO"), "BIC_VENTES", "Ventes de marchandises (micro-BIC)", BIC, GOODS, *BIC_MONTHS_END),
+    Line(("5KP", "5LP", "5MP"), "BIC_SERVICES", "Prestations de services (micro-BIC)", BIC, SERVICES, *BIC_MONTHS_END),
+    Line(("5HQ", "5IQ", "5JQ"), "BNC", "Recettes (micro-BNC)", BNC, "revenus imposables", ("5XI", "5YI", "5ZI"), ("5AO", "5BO", "5CQ")),
+    Line(("5TA", "5UA", "5VA"), "BIC_VENTES", "Ventes, versement libératoire", VL, GOODS),
+    Line(("5TB", "5UB", "5VB"), "BIC_SERVICES", "Prestations BIC, versement libératoire", VL, SERVICES),
+    Line(("5TE", "5UE", "5VE"), "BNC", "Recettes BNC, versement libératoire", VL, "revenus non commerciaux, recettes brutes"),
+)
+BOX = {code: (line, person) for line in FORM for person, code in enumerate(line.boxes)}
+BOX_LABELS = {code: line.label for code, (line, _) in BOX.items()}
+BOX_CAT = {code: line.category for code, (line, _) in BOX.items()}   # "5KO" -> "BIC_VENTES", "5TE" -> "BNC"
+# Last day of the online correction of a return, by year of income: impots.gouv.fr announces it each summer.
+CORRECTION_CLOSED = {2025: date(2026, 11, 30)}
 CAT_FR = {"BIC_VENTES": "ventes", "BIC_SERVICES": "prestations BIC", "BNC": "BNC", "UNKNOWN": "à classer"}
 ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}")
 
 CSS = """
-:root{--bg:#F7F6F9;--paper:#fff;--ink:#141320;--ink-2:#5A5870;--muted:#6A687E;--line:rgba(20,19,32,.08);--line-2:rgba(20,19,32,.14);
---violet:#6B4EFF;--violet-ink:#5238E0;--violet-soft:#EEEAFF;--amber:#955806;--amber-soft:#FFF2DC;--green:#14754A;--green-soft:#E3F6EC;
---display:'Fraunces',Georgia,serif;--body:'Figtree',-apple-system,'Segoe UI',sans-serif;--mono:'Geist Mono','SF Mono',Consolas,monospace}
+@font-face{font-family:'Figtree';src:url('/fonts/Figtree-normal.woff2') format('woff2');font-weight:300 900;font-display:swap}
+@font-face{font-family:'Fraunces';src:url('/fonts/Fraunces-normal.woff2') format('woff2');font-weight:300 600;font-display:swap}
+:root{color-scheme:light;--bg:#fff;--ink:#000;--ink-2:#5c5c5c;--line:#cfcfcf;--accent:var(--ink);
+--marge:clamp(1rem,2.8vw,2.5rem);--c:calc((100vw - 2*var(--marge))/2.66);--corps:calc(var(--c)*.37);--l:min(var(--c)*.26,3.5rem);--t:1.5rem;
+--m:1rem;--s:.875rem;--g:1rem;--vide:3.5rem;--filet:3px;--d:11rem;--sans:'Figtree',-apple-system,'Segoe UI',Helvetica,Arial,sans-serif}
+@media screen and (min-width:56.25em){:root{--c:clamp(12rem,20vw,22rem);--corps:calc(var(--c)*.375);--l:calc(var(--c)*.185);--t:clamp(1.5rem,var(--c)*.105,2.25rem);--g:calc(var(--c)*.1);--vide:4.5rem;--filet:4px}}
+@media screen and (prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#000;--ink:#fff;--ink-2:#a3a3a3;--line:#303030}}
 *{box-sizing:border-box;margin:0;padding:0}
-body{background:var(--bg);color:var(--ink);font-family:var(--body);font-size:16px;line-height:1.55;padding:32px 20px}
-.wrap{max-width:860px;margin-inline:auto}
-header{display:flex;justify-content:space-between;align-items:baseline;gap:16px;flex-wrap:wrap;margin-bottom:24px}
-.brand{font-family:var(--display);font-size:26px;letter-spacing:-.02em}.brand i{font-style:normal;color:var(--violet)}
-.meta{font-size:13px;color:var(--muted);font-family:var(--mono)}
-h1{font-family:var(--display);font-weight:400;font-size:38px;line-height:1.05;letter-spacing:-.015em;margin:8px 0 6px}
+body{background:var(--bg);color:var(--ink);font:400 var(--m)/1.45 var(--sans);font-synthesis:none;-webkit-font-smoothing:antialiased;overflow-wrap:break-word;padding:2rem var(--marge) 3rem}
+h1,h2{font-weight:600;line-height:1.08;letter-spacing:-.035em;text-wrap:balance}
+h1{font-size:var(--l);margin:2rem 0 1.25rem}
+h2{font-size:var(--t);letter-spacing:-.025em;margin:var(--vide) 0 1.25rem}
+p{text-wrap:pretty}
+strong,b{font-weight:700}
 .nb{white-space:nowrap}
-.sub{color:var(--ink-2);margin-bottom:28px}
-h2{font-family:var(--body);font-weight:500;font-size:13px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted);margin:32px 0 12px}
-.box{display:grid;grid-template-columns:80px 1fr auto;gap:16px;align-items:center;padding:18px 20px;border:1px solid var(--line-2);border-radius:14px;background:var(--paper);margin-bottom:10px}
-.code{font-family:var(--mono);font-weight:500;font-size:14px;color:var(--violet-ink);background:var(--violet-soft);border-radius:8px;text-align:center;padding:7px 0}
-.box .lbl{font-weight:500}.box .lbl small{display:block;font-weight:400;color:var(--muted);font-size:13px}
-.amt{font-family:var(--mono);font-size:22px;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
-.empty{color:var(--muted);font-size:14px;padding:12px 20px;border:1px dashed var(--line-2);border-radius:14px}
-.flag{display:grid;grid-template-columns:auto 1fr;gap:12px;padding:14px 16px;border-radius:12px;font-size:14.5px;margin-bottom:8px}
-.flag.warn{background:var(--amber-soft);border:1px solid rgba(201,121,10,.25);color:#5A3A08}.flag.warn i{background:var(--amber)}
-.flag.info{background:var(--paper);border:1px solid var(--line-2);color:var(--ink-2)}.flag.info i{background:var(--muted)}
-.flag i{width:9px;height:9px;border-radius:50%;margin-top:8px}
-.tbl{overflow-x:auto;border:1px solid var(--line-2);border-radius:14px;background:var(--paper)}
-table{width:100%;border-collapse:collapse;table-layout:fixed;font-size:14px}
-.c-date{width:96px}.c-cat{width:118px}.c-amt{width:136px}
-th,td{text-align:left;padding:10px 14px;border-bottom:1px solid var(--line);vertical-align:top}
-th{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);font-weight:500;background:#FBFAFD}
+.brand{display:block;font:550 2rem/1 'Fraunces',Georgia,serif;font-variation-settings:'opsz' 144}
+.meta{display:block;margin-top:.5rem;font-size:var(--s);color:var(--ink-2);text-wrap:balance}
+.sub+.note{margin-top:1rem}
+h2+.note{margin:-.5rem 0 1.25rem}
+
+/* What is typed in the return: the box as it is on the form, at the size of a poster. Everything else is quiet. */
+.box{--code:calc(var(--corps)*2.38 + 2*var(--filet));display:grid;grid-template-columns:var(--code) minmax(0,1fr);break-inside:avoid}
+.box~.box{margin-top:1.75rem}
+.code,.amt{padding:calc(var(--corps)*.2) calc(var(--corps)*.15);border:var(--filet) solid var(--ink)}
+.code{background:var(--ink);color:var(--bg);-webkit-print-color-adjust:exact;print-color-adjust:exact}
+.code,.type{font-size:var(--corps);font-weight:700;line-height:.7;letter-spacing:-.04em}
+.amt{font-size:var(--l);font-weight:600;line-height:.7}
+.type{user-select:all;-webkit-user-select:all}.type span+span{margin-left:.15em}
+.amt small{display:block;font-size:var(--s);font-weight:400;line-height:1.4}
+.amt small:first-of-type{margin-top:1em;font-weight:700}
+.amt small+small{color:var(--ink-2)}
+.lbl{grid-area:2/1/3/-1;margin-top:.75rem;font-weight:700}
+.lbl small{display:block;font-size:var(--s);font-weight:400;color:var(--ink-2)}
+.lbl small:nth-of-type(2){margin:.5rem 0;font-size:inherit;color:inherit}
+.box+.note{margin-top:1.75rem}
+.empty{padding-top:.9rem;border-top:1px solid var(--line)}
+
+/* To check: a thick rule and a bold word. Information: a hairline and grey. */
+.flag{display:grid;padding:.9rem 0 1.1rem;border-top:1px solid var(--line);overflow-wrap:anywhere;break-inside:avoid}
+.flag.warn{border-top:var(--filet) solid var(--accent)}
+.flag.info{color:var(--ink-2)}.flag.info b{font-weight:400}
+.flag div{max-width:46rem}
+body>.flag{margin:-2rem calc(var(--marge)*-1) 2rem;padding:1rem var(--marge);border:0;background:var(--ink);color:var(--bg);-webkit-print-color-adjust:exact;print-color-adjust:exact}
+
+table{width:100%;border-collapse:collapse;table-layout:fixed;font-variant-numeric:tabular-nums}
+th,td{padding:.6rem 1.25rem .6rem 0;text-align:left;vertical-align:baseline;border-bottom:1px solid var(--line)}
+th{font-weight:400;font-size:var(--s);color:var(--ink-2)}
 td.src{overflow-wrap:anywhere}
-th.n{text-align:right}
-td.n{font-family:var(--mono);text-align:right;white-space:nowrap}
-td.empty-row{color:var(--muted);text-align:center;padding:18px}
-tr:last-child td{border-bottom:0}
-.neg{color:var(--amber)}
-.c-kind{width:230px}.docs td small{display:block;color:var(--muted);font-size:12.5px;margin-top:2px}
-.docs td small.ok{color:var(--green)}
-tr.unused td{color:var(--amber)}.docs td.rem{font-size:13px;color:var(--ink-2)}
-ul.excl{list-style:none;display:grid;gap:6px;font-size:13.5px;color:var(--muted)}
-ul.excl li{padding:8px 12px;border:1px dashed var(--line-2);border-radius:10px;overflow-wrap:anywhere}
-.excl-more{margin-top:8px}.excl-more summary{cursor:pointer;font-size:13.5px;color:var(--violet-ink);margin-bottom:8px}
-footer{margin-top:40px;padding-top:16px;border-top:1px solid var(--line-2);font-size:12.5px;color:var(--muted);line-height:1.6}
-@media (max-width:480px){.box{grid-template-columns:80px 1fr}.amt{grid-column:1/-1;font-size:20px}.c-date{width:78px}.c-cat{width:88px}.c-amt{width:104px}th,td{padding:8px 8px;font-size:13px}}
-@media print{body{padding:0}.box,tr{break-inside:avoid}.tbl{overflow:visible}}
+.n{padding-right:0;text-align:right;white-space:nowrap}
+tr.grp th{padding-top:1.5rem;font-size:inherit;font-weight:700;color:var(--ink)}
+tr.sum td{font-weight:700;border-bottom-color:var(--ink)}
+em{font-style:normal;color:var(--ink-2)}
+td.empty-row{color:var(--ink-2)}
+.docs td{font-size:var(--s)}.docs td:first-child{font-weight:600}
+.docs small{display:block;font-size:inherit;color:var(--ink-2)}
+.docs .unused td:first-child{font-weight:400;text-decoration:line-through 1px}.docs .unused .rem{font-weight:700}
+ul.excl{list-style:none;font-size:var(--s);color:var(--ink-2)}
+ul.excl li{padding:.6rem 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
+.excl-more summary{padding:.6rem 0;border-top:1px solid var(--line);font-size:var(--s);text-decoration:underline 1px;text-underline-offset:.22em;list-style:none;cursor:pointer}
+.excl-more summary::-webkit-details-marker{display:none}
+summary:focus-visible{outline:3px solid var(--ink);outline-offset:4px}
+footer{margin-top:var(--vide);padding-top:1rem;border-top:1px solid var(--ink);font-size:var(--s);color:var(--ink-2)}
+
+/* One axis, the same as the page around it: figures and titles on its left, what is read on its right */
+@media screen and (min-width:56.25em){
+.wrap{display:grid;grid-template-columns:7fr 5fr;column-gap:var(--g);align-items:start}
+.wrap>*{grid-column:1/-1;min-width:0}
+.wrap>h1{grid-area:2/1/4/2}.wrap>h2:has(+.note){grid-column:1}.wrap>:is(.sub,.note){grid-column:2}
+}
+@media print,(min-width:56.25em){
+header{display:grid;grid-template-columns:7fr 5fr;column-gap:var(--g);align-items:end}.brand{font-size:2.4rem}.meta{margin:0 0 .15rem}
+.wrap>h1,.sub{margin-top:2.5rem}
+.wrap>h2+.note{margin-top:calc(var(--vide) + .1rem);margin-bottom:2.25rem}
+.box{grid-template:auto 1fr/var(--code) minmax(0,1fr) calc((100% - var(--g))*5/12 + var(--g))}
+.lbl{grid-area:1/3/3/4;margin:-.3em 0 0;padding-left:var(--g)}
+.flag{grid-template-columns:var(--d) minmax(0,1fr)}
+.c-date{width:var(--d)}.c-amt{width:12rem}.c-kind{width:30%}.docs col:last-child{width:41.6667%}
+}
+@media screen and (max-width:56.24em){
+table,tbody{display:block}colgroup,thead{display:none}
+tr{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.1rem 1rem;padding:.7rem 0;border-bottom:1px solid var(--line)}
+th,td,tr.grp th{padding:0;border:0}td:empty{display:none}
+tr.grp{padding-top:1.5rem}tr.sum{border-bottom-color:var(--ink)}
+td.n{order:1;font-weight:600}td.src,td.empty-row,.docs td,tr.grp th{grid-column:1/-1;order:2}tr.sum td.src{grid-column:1;order:0}
+}
+@page{size:A4;margin:14mm 12mm 16mm;@bottom-left{content:"Impia, outil en développement · pas un conseil fiscal";font:9px 'Figtree',sans-serif;color:#5c5c5c}
+@bottom-right{content:"Récapitulatif 2042-C-PRO · page " counter(page) " / " counter(pages);font:9px 'Figtree',sans-serif;color:#5c5c5c}}
+/* On paper the two columns are floats and a title keeps room under it for its first lines: in a grid, or before a table,
+   browsers leave a title alone at the foot of a page. */
+@media print{
+:root{--marge:0px;--corps:56px;--l:30px;--t:19px;--m:13.5px;--s:12px;--g:18px;--vide:30px;--d:96px}
+body{padding:0}h1{margin-bottom:0}.wrap>h1,.sub{margin-top:20px}.brand{font-size:28px}.meta{font-size:11px}
+h2{margin-bottom:-110px;padding-bottom:120px;break-inside:avoid}
+.wrap>h1,.wrap>h2:has(+.note){float:left;clear:both;width:calc((100% - var(--g))*7/12)}.wrap>:is(.sub,.note){margin-left:calc((100% - var(--g))*7/12 + var(--g))}
+.box,.flag,.empty,.tbl{clear:both}
+.box~.box,.box+.note{margin-top:14px}.sub+.note{margin-top:8px}.wrap>h2+.note{margin-bottom:14px}
+.flag{padding:6px 0 8px}.flag div{max-width:none}
+th,td{padding:5px 14px 5px 0}tr.grp th{padding-top:12px}.c-amt{width:110px}.c-kind{width:34%}.docs col:last-child{width:38%}ul.excl li{padding:5px 0}
+tr,li,footer,.note{break-inside:avoid}
+body>.flag{margin:0 0 20px;padding:8px 12px}
+.excl-more summary{display:none}.excl-more::details-content{display:block;content-visibility:visible;height:auto}}
 """
 
 
 def fr_amount(x: float) -> str:
     s = f"{abs(x):,.2f}".replace(",", " ").replace(".", ",")
     return ("−" if x < 0 else "") + s + " €"
+
+
+def whole_euros(x: float) -> int:
+    """The online return takes no cents. Not round(): Python makes 640.5 640, and 0,50 counts for 1 (CGI art. 193 and 1657, BOI-IR-LIQ-20-20-40 § 50)."""
+    return int(Decimal(str(round(x, 2))).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+
+
+def nb(sentence: str) -> str:
+    """No line break inside an amount: « +1 » / « 000,00 € » on two lines reads as one euro."""
+    return re.sub(r"(?<=\d) (?=\d{3}(?!\d)|€)", "\u00a0", sentence)
+
+
+def fr_text(sentence: str) -> str:
+    """Escaped, with every space French typography keeps on the line: in an amount, inside « », before a colon."""
+    return html.escape(re.sub(r"(?<=«) | (?=[»:;?!])", "\u00a0", nb(sentence)))
+
+
+def fr_dates(source: str) -> str:
+    """rules.py writes some dates as it stores them. Only where a date is known to stand: an invoice may be numbered 2026-01-12."""
+    return re.sub(r"\b(virement|relevé|payée le|n° .*? ·) (\d{4})-(\d\d)-(\d\d)\b", r"\1 \4/\3/\2", source)
 
 
 def fr_date(d: str) -> str:
@@ -84,24 +193,57 @@ def plural(n: int, word: str) -> str:
 EXCLUDED_PREVIEW = 5   # excluded movements shown before the "voir les N autres" fold
 
 
-def box_block(code: str, value: float, receipts: list[dict]) -> str:
+def box_block(code: str, value: float, receipts: list[dict], filed: bool = False) -> str:
     e = html.escape
-    n = len([r for r in receipts if r.get("category") == BOX_CAT.get(code)])
+    own = [r for r in receipts if r.get("category") == BOX_CAT.get(code)]
+    n, billed, bare = len(own), sum(r["source"].startswith(("facture", "avoir", "remboursement")) for r in own), sum(r["source"].startswith("relevé") for r in own)
+    # an invoice says what is VAT, a line of a statement does not, and other sources say nothing of it
+    vat = "hors TVA · " if billed == n else "hors TVA pour les lignes avec facture · " if billed else "TVA comprise si vous la facturez · " if bare else ""
     label = BOX_LABELS.get(code)
     note = "" if label else " · à vérifier"
     if value < 0:   # rules.py never emits this; if it ever does, the user must not type a negative
         note += " · avoirs supérieurs aux encaissements"
         value = 0.0
+    where = ""
+    if label:
+        line, person = BOX[code]
+        others = " · ".join(f"{PERSONS[i]} : {c}" for i, c in enumerate(line.boxes) if i != person)
+        where = (f'<small>{fr_text(f"En ligne, étape 3 : « {line.part} », ligne « {line.name} ».")}</small>'
+                 f'<small>{fr_text(f"Case {'de la' if person == 2 else 'du'} {PERSONS[person]}. {others[0].upper()}{others[1:]}.")}</small>')
+    figure = "".join(f"<span>{g}</span>" for g in f"{whole_euros(value):,}".split(","))      # the gap is a margin: a click copies 7500, not « 7 500 »
     return (f'<div class="box"><span class="code">{e(code)}</span><div class="lbl">{e(label or "Case non reconnue")}<small>'
-            f'{plural(n, "mouvement")} · hors TVA · avant abattement{note}</small></div>'
-            f'<span class="amt">{fr_amount(value)}</span></div>')
+            f'{plural(n, "mouvement")} · {vat}avant abattement{note}</small>{where}</div>'
+            f'<div class="amt"><span class="type">{figure}</span> €<small>{"" if filed else "à saisir, "}sans centimes</small><small>montant exact : {fr_amount(value)}</small></div></div>')
 
 
-def is_warning(flag: str) -> bool:
-    """Amber (something to check) vs grey (information). Flags are the French sentences rules.py writes."""
-    f = flag.lower()
-    return (("urssaf" in f and "écart" in f) or "à confirmer" in f or "classée" in f or "avoirs" in f or "à vérifier" in f
-            or f.startswith("activité non précisée") or f.startswith("vous avez indiqué"))
+def other_fields(boxes: dict, year_txt: str) -> str:
+    """What the form asks for next to the amounts, for the persons and the parts these boxes belong to."""
+    asking = [BOX[code] for code in sorted(boxes) if code in BOX and BOX[code][0].months]
+    months, end = dict.fromkeys(line.months[i] for line, i in asking), dict.fromkeys(line.end[i] for line, i in asking)
+    text = "À remplir aussi : le cadre « Identification » (nom, prénom, adresse d'exploitation, SIRET, nature des revenus)."
+    if months:
+        text += f" Activité commencée ou arrêtée en {year_txt} : nombre de mois en {' et '.join(months)} ; si elle est arrêtée, cochez {' et '.join(end)}."
+    return text
+
+
+def what_to_do(year: int, today: date) -> str:
+    """The return is filed in the spring after the year: the same amounts are then to keep, to type, or to compare."""
+    if is_filed(year, today):
+        text = f"Ces revenus devaient être déclarés au printemps {year + 1} : comparez avec votre déclaration. "
+        if today <= CORRECTION_CLOSED.get(year, today):
+            return text + "Une erreur se corrige depuis votre espace sur impots.gouv.fr."
+        return text + (f"La correction en ligne est fermée depuis le {CORRECTION_CLOSED[year]:%d/%m/%Y} ; une erreur se signale par la messagerie de votre espace "
+                       f"sur impots.gouv.fr (« Réclamation »), au plus tard le 31/12/{year + 3}.")
+    text = "Vous vérifiez, puis vous reportez vous-même ces montants sur impots.gouv.fr."
+    if today < date(year + 1, 4, 1):
+        text = f"La déclaration en ligne des revenus {year} ouvre au printemps {year + 1} : gardez ce récapitulatif. " + text
+    if year + 1 != FORM_YEAR:
+        text += f" Les numéros de cases sont ceux du formulaire {FORM_YEAR}, à revérifier sur celui de {year + 1}."
+    return text
+
+
+def is_filed(year: int | None, today: date) -> bool:
+    return bool(year) and today >= date(year + 1, 7, 1)      # the last departments file in early June
 
 
 NUM = r"(?:[+-]?\d{1,3}(?:[ \u202f\u00a0]\d{3})*,\d{2}|[+-]?\d+\.\d{2})"   # « 3 000,00 » (rules.py) or 3000.00 (older sentences)
@@ -120,6 +262,12 @@ def biggest_amount(flag: str) -> float:
     return max(nums) if nums else 0.0
 
 
+def flag_sort_key(flag: str):
+    """A sentence without an amount is about the box or the whole dossier: first, in the order of the rules. Then the biggest écart."""
+    amount = biggest_amount(flag)
+    return (amount > 0, -amount)
+
+
 def receipt_sort_key(r: dict):
     d = r.get("date") or ""
     return (not ISO_DATE.match(d), d)   # unreadable dates last
@@ -129,8 +277,28 @@ def receipt_row(r: dict) -> str:
     e = html.escape
     d = r.get("date") or ""
     marks = (" <em>(date non reconnue)</em>" if not ISO_DATE.match(d) else "") +             (" <em>(date de facture, relevé absent)</em>" if r.get("inferred_date") else "")
-    return (f'<tr><td>{e(fr_date(d))}</td><td class="src">{e(r["source"])}{marks}</td>'
-            f'<td>{e(CAT_FR.get(r["category"], "à classer"))}</td><td class="n{" neg" if r["amount_ht"] < 0 else ""}">{fr_amount(r["amount_ht"])}</td></tr>')
+    return (f'<tr><td>{e(fr_date(d))}</td><td class="src">{fr_text(fr_dates(r["source"]))}{marks}</td>'
+            f'<td class="n{" neg" if r["amount_ht"] < 0 else ""}">{fr_amount(r["amount_ht"])}</td></tr>')
+
+
+def receipts_rows(receipts: list[dict], boxes: dict, year_txt: str) -> str:
+    """One group of lines per box, with its total: each figure above can be added up by hand."""
+    if not receipts:
+        return f'<tbody><tr><td colspan="3" class="empty-row">Aucun encaissement retenu en {year_txt}.</td></tr></tbody>'
+    e = html.escape
+    total = lambda name, rs: f'<tr class="sum"><td></td><td class="src">{e(name)}</td><td class="n">{fr_amount(sum(r["amount_ht"] for r in rs))}</td></tr>'
+    code_of = {BOX_CAT[c]: c for c in boxes if c in BOX_CAT}
+    groups: dict = {}
+    for r in sorted(receipts, key=receipt_sort_key):
+        groups.setdefault(r["category"], []).append(r)
+    out = []
+    for cat in sorted(groups, key=lambda c: code_of.get(c, "~")):      # same order as the boxes, what has no box last
+        code, kind = code_of.get(cat), CAT_FR.get(cat, "à classer")
+        name, short = (f"Case {code} · {BOX_LABELS[code]}", f"case {code}") if code else (f"Sans case : {kind}", kind)
+        out.append(f'<tbody><tr class="grp"><th colspan="3" scope="rowgroup">{e(name)}</th></tr>{"".join(receipt_row(r) for r in groups[cat])}{total(f"Total {short}", groups[cat])}</tbody>')
+    if len(groups) > 1:
+        out.append(f'<tbody>{total(f"Total encaissé {year_txt}", receipts)}</tbody>')
+    return "".join(out)
 
 
 def documents_section(documents: list[dict]) -> str:
@@ -143,19 +311,20 @@ def documents_section(documents: list[dict]) -> str:
         doubtful = s.get("confidence") is not None and s["confidence"] < DOUBTFUL
         marks = ["non pris en compte"] if not s.get("used") else ["lecture incertaine"] if doubtful else []
         notes = " ".join(n for n in (s.get("notes") or []) if n)
-        remark = " · ".join(marks) + (" — " if marks and notes else "") + notes
+        remark = nb(" · ".join(marks) + (" — " if marks and notes else "") + notes)
         verified = " ".join(s.get("verified") or [])
         rows.append(f'<tr{"" if s.get("used") else " class=\"unused\""}><td class="src">{e(s.get("file") or "document")}</td>'
-                    f'<td>{e(s.get("kind") or "")}<small>{e(s.get("detail") or "")}</small></td><td class="rem src">{e(remark)}{f'<small class="ok">{e(verified)}</small>' if verified else ""}</td></tr>')
-    return (f'<h2>Documents lus ({len(documents)})</h2><div class="tbl"><table class="docs"><colgroup><col><col class="c-kind"><col></colgroup>'
+                    f'<td>{e(s.get("kind") or "")}<small>{fr_text(fr_dates(s.get("detail") or ""))}</small></td><td class="rem src">{e(remark)}{f'<small class="ok">{e(verified)}</small>' if verified else ""}</td></tr>')
+    unread = sum(s.get("kind") == "Non lu" for s in documents)
+    count = f"{len(documents) - unread} sur {len(documents)}" if unread else len(documents)
+    return (f'<h2>Documents lus ({count})</h2><div class="tbl"><table class="docs"><colgroup><col><col class="c-kind"><col></colgroup>'
             f'<thead><tr><th>Fichier</th><th>Lu comme</th><th>Remarques</th></tr></thead><tbody>{"".join(rows)}</tbody></table></div>')
 
 
 def excluded_section(excluded: list[str]) -> str:
     if not excluded:
         return ""
-    e = html.escape
-    items = lambda xs: "".join(f"<li>{e(x)}</li>" for x in xs)
+    items = lambda xs: "".join(f"<li>{fr_text(x)}</li>" for x in xs)
     out = f'<h2>Non retenus ({len(excluded)})</h2><ul class="excl">{items(excluded[:EXCLUDED_PREVIEW])}</ul>'
     if len(excluded) > EXCLUDED_PREVIEW:
         out += (f'<details class="excl-more"><summary>Voir les {len(excluded) - EXCLUDED_PREVIEW} autres</summary>'
@@ -171,13 +340,16 @@ def render(result: dict, title: str = "Récapitulatif 2042-C-PRO", generated: st
     flags = list(result.get("flags", []))
     excluded = result.get("excluded", [])
     vl = result.get("versement_liberatoire")
-    generated = generated or date.today().strftime("%d/%m/%Y")
+    today = datetime.strptime(generated, "%d/%m/%Y").date() if generated else date.today()
+    filed = is_filed(year, today)
     e = html.escape
     activity, src = result.get("activity") or "", result.get("activity_source") or ""
     if src == "user" and activity:
         activity_txt = f" Activité : <strong>{e(activity)}</strong> (votre réponse)."
     elif src == "documents" and activity:
         activity_txt = f" Activité : <strong>{e(activity)}</strong> (lue dans vos documents)."
+    elif src == "unknown" and activity:
+        activity_txt = f" Activité : <strong>{e(activity)}</strong> (lue dans vos documents, sans mention BIC ni BNC : case à vérifier)."
     elif src == "unknown":
         activity_txt = " Activité : <strong>non précisée</strong> (ni indiquée, ni lisible dans vos documents)."
     else:
@@ -185,36 +357,31 @@ def render(result: dict, title: str = "Récapitulatif 2042-C-PRO", generated: st
     if not year:
         flags.append("Année des revenus non déterminée : vérifiez que les documents concernent bien la même année.")
 
-    box_html = "".join(box_block(c, v, receipts) for c, v in sorted(boxes.items())) or '<div class="empty">Aucun montant à déclarer pour l\'année.</div>'
+    box_html = "".join(box_block(c, v, receipts, filed) for c, v in sorted(boxes.items())) or (
+        "<div class=\"empty\">Aucun montant calculé à partir de ces documents. Cela ne veut pas dire que vous n'avez rien à déclarer : voyez les points à vérifier et les mouvements "
+        f"non retenus. Même sans aucun encaissement en {year_txt}, la déclaration de revenus reste obligatoire (service-public.fr, fiche F23267).</div>")
+    if boxes and not filed:
+        box_html += f'<p class="note">{fr_text(other_fields(boxes, year_txt))}</p>'
 
-    warn = [f for f in flags if is_warning(f)]
-    warn.sort(key=biggest_amount, reverse=True)      # the biggest écart first, stable otherwise
-    info = [f for f in flags if f not in warn] + list(result.get("info", []))
-    flags_html = "".join(f'<div class="flag warn"><i></i><div>{e(f)}</div></div>' for f in warn) + \
-                 "".join(f'<div class="flag info"><i></i><div>{e(f)}</div></div>' for f in info)
-
-    rows = "".join(receipt_row(r) for r in sorted(receipts, key=receipt_sort_key))
-    total = sum(r["amount_ht"] for r in receipts)
-    if receipts:
-        rows += f'<tr><td></td><td><strong>Total encaissé {year_txt}</strong></td><td></td><td class="n"><strong>{fr_amount(total)}</strong></td></tr>'
-    else:
-        rows = f'<tr><td colspan="4" class="empty-row">Aucun encaissement retenu en {year_txt}.</td></tr>'
+    flags_html = "".join(f'<div class="flag warn"><b>À vérifier</b><div>{fr_text(f)}</div></div>' for f in sorted(flags, key=flag_sort_key)) + \
+                 "".join(f'<div class="flag info"><b>Information</b><div>{fr_text(f)}</div></div>' for f in result.get("info") or [])
 
     # excluded movements: their own section, never mixed with the receipts
     excl_html = excluded_section(excluded)
 
     return f"""<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{e(title)} · {year_txt}</title><style>{CSS}</style></head><body><div class="wrap">
-<header><span class="brand">imp<i>i</i>a</span><span class="meta">Revenus {year_txt} · déclaration {year + 1 if year else "—"} · généré le {e(generated)}</span></header>
+<header><span class="brand">impia</span><span class="meta">Revenus {year_txt} · déclaration {year + 1 if year else "—"} · généré le {today:%d/%m/%Y}</span></header>
 <h1>Votre <span class="nb">2042-C-PRO</span>, case par case.</h1>
-<p class="sub">Montants calculés à partir de vos documents : chiffre d'affaires <strong>encaissé</strong> entre le 1er janvier et le 31 décembre {year_txt}, hors TVA, avant abattement.{activity_txt} Versement libératoire : <strong>{"oui" if vl else ("non" if vl is False else "non renseigné")}</strong>. Vous vérifiez, puis vous reportez vous-même ces montants sur impots.gouv.fr.</p>
-<h2>Cases à remplir</h2>{box_html}
-<h2>Points à vérifier avant de déclarer</h2>{flags_html or '<div class="empty">Rien à signaler.</div>'}
+<p class="sub">Montants calculés à partir de vos documents : chiffre d'affaires <strong>encaissé</strong> entre le 1er janvier et le 31 décembre {year_txt}, avant abattement.{activity_txt} Versement libératoire : <strong>{"oui" if vl else ("non" if vl is False else "non renseigné")}</strong>.</p>
+<p class="note"><strong>Impia est en développement et peut se tromper. Ce récapitulatif n'est pas un conseil fiscal : contrôlez chaque montant avec vos documents.</strong></p>
+<h2>{"Cases à comparer avec votre déclaration" if filed else "Cases à remplir"}</h2>{f'<p class="note">{fr_text(what_to_do(year, today))}</p>' if year else ""}{box_html}
+<h2>Points à vérifier{"" if filed else " avant de déclarer"}</h2>{flags_html or '<div class="empty">Rien à signaler.</div>'}
 <h2>D'où viennent les montants</h2>
-<div class="tbl"><table><colgroup><col class="c-date"><col><col class="c-cat"><col class="c-amt"></colgroup><thead><tr><th>Encaissé le</th><th>Source</th><th>Catégorie</th><th class="n">Montant HT</th></tr></thead><tbody>{rows}</tbody></table></div>
+<div class="tbl"><table><colgroup><col class="c-date"><col><col class="c-amt"></colgroup><thead><tr><th>Encaissé le</th><th>Source</th><th class="n">Montant retenu</th></tr></thead>{receipts_rows(receipts, boxes, year_txt)}</table></div>
 {documents_section(result.get("documents") or [])}
 {excl_html}
-<footer>IMPIA ne constitue pas un conseil fiscal. Ce récapitulatif est une aide à la vérification : vous restez responsable de votre déclaration. En cas de doute sur votre situation, adressez-vous à votre service des impôts ou à un expert-comptable. Documents analysés puis supprimés ; aucune donnée n'est revendue.</footer>
+<footer>Impia ne constitue pas un conseil fiscal. Ce récapitulatif est une aide à la vérification : vous restez responsable de votre déclaration. En cas de doute sur votre situation, adressez-vous à votre service des impôts ou à un expert-comptable. Impia ne conserve ni vos documents ni ce récapitulatif.</footer>
 </div></body></html>"""
 
 

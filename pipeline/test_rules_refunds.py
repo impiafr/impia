@@ -193,7 +193,7 @@ class GivenBackToAClient(Refunds):
 
     def test_the_page_shows_it_among_the_points_to_check(self):
         page = report.render(self.lumen(("2026-04-02", "VIR EMIS AGENCE LUMEN TROP PERCU", -200.0)).to_dict(), generated="02/02/2027")
-        self.assertRegex(page.split("Points à vérifier avant de déclarer")[1], r"flag warn.><i></i><div>Argent rendu[^/]*VIR EMIS AGENCE LUMEN TROP PERCU")
+        self.assertRegex(page.split("Points à vérifier avant de déclarer")[1], r"À vérifier</b><div>Argent rendu[^/]*VIR EMIS AGENCE LUMEN TROP PERCU")
 
 
 class ProvedByTheDocuments(Refunds):
@@ -217,7 +217,7 @@ class ProvedByTheDocuments(Refunds):
 
     def test_the_page_lists_it_with_the_receipts(self):
         page = report.render(self.glycines(("2026-05-29", "VIR SCI LES GLYCINES REMBOURSEMENT F-2", -500.0), box=3300.0).to_dict(), generated="02/02/2027")
-        self.assertIn("remboursement F-2 · virement 2026-05-29", page)
+        self.assertIn("remboursement F-2 · virement 29/05/2026", page)
         self.assertNotIn("hors TVA pour les lignes avec facture", page)
 
     def test_two_parts_never_more_than_what_was_paid(self):
