@@ -16,6 +16,12 @@ python -m uvicorn app.api.index:app --port 8765
 
 Open http://localhost:8765. `IMPIA_EXTRACTOR=baseline` uses the deterministic test extractor (synthetic PDFs only).
 
+## Who can have a document read
+
+- On your own computer (Windows, macOS, or Linux with a desktop), opened at `localhost`: you, with nothing to set. Another machine on the network, or a request that went through a relay, is refused.
+- Anywhere else, Vercel included: nobody, until a variable says otherwise. `IMPIA_INVITES` holds the codes, comma-separated; the link to send is `https://<host>/#invitation=<code>` (6 to 64 letters, digits, `-` or `_`). `IMPIA_OPEN=1` opens the reader to everyone, and only when `IMPIA_INVITES` is not set.
+- The refusal is a 401 `invite`, before the file is read. The page asks `/api/health` first, so the file does not leave the browser. The example works for everyone.
+
 ## Tests
 
 ```bash
@@ -25,7 +31,7 @@ python -m app.smoke http://localhost:8765    # the 22 synthetic cases through a 
 
 ## Deploy (Vercel)
 
-Project from this repo, **root directory = the repo root** (the function imports `pipeline/`), Python runtime, region `fra1` (Frankfurt; `vercel.json` at the root), environment variable `MISTRAL_API_KEY`. The page and fonts live in `public/` at the repo root, which Vercel serves from its CDN before the catch-all rewrite reaches the function (locally the function serves the same folder). Domain: `app.impia.fr`. `maxDuration` is 60 s per call; the page calls the API once per document, and model calls stop at `IMPIA_REQUEST_BUDGET_S` (50 s on Vercel) so a slow model gives a clean 503 instead of a platform timeout.
+Project from this repo, **root directory = the repo root** (the function imports `pipeline/`), Python runtime, region `fra1` (Frankfurt; `vercel.json` at the root), environment variables `IMPIA_INVITES` (without it the site reads nobody) and `MISTRAL_API_KEY`. The page and fonts live in `public/` at the repo root, which Vercel serves from its CDN before the catch-all rewrite reaches the function (locally the function serves the same folder). Domain: `app.impia.fr`. `maxDuration` is 60 s per call; the page calls the API once per document, and model calls stop at `IMPIA_REQUEST_BUDGET_S` (50 s on Vercel) so a slow model gives a clean 503 instead of a platform timeout.
 
 ## Example dossier
 

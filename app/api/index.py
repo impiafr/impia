@@ -26,6 +26,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.routing import get_route_path
 from pydantic import BaseModel, Field, ValidationError
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -142,25 +143,42 @@ def _rate_limited(ip: str) -> bool:
     return False
 
 
-def _invites() -> list[str]:
-    """Codes that open the reader during the closed test (IMPIA_INVITES, comma-separated). None set: open to everyone."""
-    return [c.strip() for c in os.environ.get("IMPIA_INVITES", "").split(",") if c.strip()]
+LOCAL = ("localhost", "127.0.0.1", "::1")
+RELAYED = ("forwarded", "via", "x-real-ip", "cf-connecting-ip", "true-client-ip")       # and every x-forwarded-*
 
 
-def _invited(code: str) -> bool:
-    codes = _invites()
-    return not codes or any([hmac.compare_digest(code.encode(), c.encode()) for c in codes])     # a list, not a generator: same time whichever matches
+def _at_home(request: Request) -> bool:
+    """The person in front of this computer, and nobody else: a desktop system, a request that comes from it, asks for it by its own name
+    and was relayed by nothing. Whatever is not recognised is not home."""
+    if ON_VERCEL or not (sys.platform in ("win32", "darwin") or sys.platform == "linux" and os.environ.get("XDG_SESSION_TYPE") in ("x11", "wayland")):
+        return False
+    if any(h in RELAYED or h.startswith("x-forwarded-") for h in request.headers):
+        return False
+    origin = request.headers.get("origin")
+    try:
+        names = [urlsplit("//" + request.headers.get("host", "")).hostname] + ([urlsplit(origin).hostname] if origin is not None else [])
+    except ValueError:
+        return False
+    return bool(request.client) and request.client.host in LOCAL and all(name in LOCAL for name in names)
+
+
+def _may_read(request: Request) -> bool:
+    """Who can have a document read. Codes set (IMPIA_INVITES, comma-separated): who has one. Else everyone if IMPIA_OPEN is 1, or the person
+    at home. A server online where nothing was set reads nobody."""
+    invites = os.environ.get("IMPIA_INVITES")
+    if invites is not None:
+        code = request.headers.get("x-impia-invite", "").encode()
+        return any([hmac.compare_digest(code, c.strip().encode()) for c in invites.split(",") if c.strip()])     # a list, not a generator: same time whichever matches
+    return os.environ.get("IMPIA_OPEN") == "1" or _at_home(request)
 
 
 @app.middleware("http")
 async def guard(request: Request, call_next):
-    path = request.url.path
+    path = get_route_path(request.scope)          # the one the routes compare, also under a prefix
     if path.startswith("/api/") and request.headers.get("sec-fetch-site") in ("cross-site", "same-site"):
         response = _err(403, "Requête refusée : ouvrez Impia directement dans votre navigateur.", "origin")
     elif path.startswith("/api/") and _rate_limited(_client_ip(request)):
         response = _err(429, "Trop de requêtes, réessayez dans une minute.", "rate")
-    elif path == "/api/extract" and not _invited(request.headers.get("x-impia-invite", "")):
-        response = _err(401, "Impia est en développement : la lecture de documents est ouverte sur invitation. Écrivez à contact@impia.fr pour recevoir un lien.", "invite")
     else:
         response = await call_next(request)
     response.headers.update(SECURITY_HEADERS)
@@ -298,16 +316,18 @@ def _read_document(data: bytes, name: str):
 
 
 @app.get("/api/health")
-def health():
+def health(request: Request):
     model = "baseline" if EXTRACTOR == "baseline" else os.environ.get("IMPIA_MISTRAL_MODEL", "mistral-small-latest")
     url, token = _counter_env()
     return {"status": "ok", "extractor": EXTRACTOR, "model": model, "model_host": urlsplit(extract_mistral.URL).hostname,
             "model_ready": EXTRACTOR == "baseline" or extract_mistral.model_ready(), "stores_documents": False,
-            "counters": bool(url and token), "invite_only": bool(_invites()), "version": VERSION, "limits": {"files": MAX_DOCS, "bytes": MAX_BYTES}}
+            "counters": bool(url and token), "invite_only": not _may_read(request), "version": VERSION, "limits": {"files": MAX_DOCS, "bytes": MAX_BYTES}}
 
 
 @app.post("/api/extract")
 async def extract(request: Request):
+    if not _may_read(request):           # asked here and not by path in guard: there is no other way in, and the body is not read
+        return _err(401, "Impia est en développement : la lecture de documents est ouverte sur invitation. Écrivez à contact@impia.fr pour recevoir un lien.", "invite")
     name = (unquote(request.headers.get("x-impia-filename", "")).replace("\\", "/").rsplit("/", 1)[-1] or "document")[:200]
     ext = name.lower().rsplit(".", 1)[-1] if "." in name else ""
     if ext not in ("pdf", "csv", "xlsx"):

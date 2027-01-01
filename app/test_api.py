@@ -8,6 +8,7 @@ from urllib.parse import quote
 
 os.environ["IMPIA_EXTRACTOR"] = "baseline"
 os.environ.pop("MISTRAL_API_KEY", None)        # the OCR path is exercised with a mock, never against the real endpoint
+os.environ["IMPIA_INVITES"] = "suite-de-tests"        # these tests are an invited visitor; who else is read: class Door of app/test_security.py
 from fastapi.testclient import TestClient
 from app.api import index
 from app.api.index import app
@@ -16,7 +17,7 @@ from pipeline.schema import Document
 
 ROOT = Path(__file__).resolve().parents[1]
 CASES = ROOT / "testset" / "cases"
-client = TestClient(app)
+client = TestClient(app, headers={"X-Impia-Invite": "suite-de-tests"})
 
 
 def upload(path=None, name=None, mime="application/pdf", data=None):

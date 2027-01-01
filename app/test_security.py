@@ -6,6 +6,7 @@ SECURITY.md lists the promises; the last test keeps that list and this file in s
 import contextlib, io, json, logging, os, re, socket, sys, unittest
 from pathlib import Path
 from unittest import mock
+from fastapi.testclient import TestClient
 
 from app.test_api import Base, CASES, ROOT, client, index, pages_pdf, upload
 from pipeline.schema import Document
@@ -205,6 +206,74 @@ class Door(Base):
             self.assertEqual((r.status_code, r.json()["reason"]), (403, "origin"))
         self.assertEqual(client.get("/api/health", headers={"Sec-Fetch-Site": "same-origin"}).status_code, 200)
         self.assertNotIn("access-control-allow-origin", client.get("/api/health", headers={"Origin": "https://example.org"}).headers)
+
+    def knock(self, env=None, system="linux", came="127.0.0.1", **headers) -> bool:
+        """Whether a statement is read by a server of this system with these variables only, for a request from this address with these headers.
+        /api/health has to announce it, and to say nothing else about it."""
+        index.LIMITER.clear()
+        kept = {k: v for k, v in os.environ.items() if k not in ("IMPIA_INVITES", "IMPIA_OPEN", "XDG_SESSION_TYPE")}
+        visitor = TestClient(index.app, base_url="http://localhost:8765", client=(came, 50000), headers={k.replace("_", "-"): v for k, v in headers.items()})
+        with mock.patch.dict(os.environ, kept | (env or {}), clear=True), mock.patch.object(index, "sys", mock.Mock(platform=system, stderr=sys.stderr)):
+            sent, said = visitor.post("/api/extract", content=CSV, headers={"X-Impia-Filename": "export.csv"}), visitor.get("/api/health").json()
+        self.assertIn((sent.status_code, sent.json().get("reason"), said["invite_only"]), ((200, None, False), (401, "invite", True)))
+        self.assertEqual({**said, "invite_only": None}, {**client.get("/api/health").json(), "invite_only": None})
+        return sent.status_code == 200
+
+    def test_a_server_that_is_not_recognised_reads_nobody(self):
+        """One variable forgotten must not open the reader of strangers' bank statements to the whole internet."""
+        for what, server in {
+                "Vercel, with its variable missing": dict(env={"AWS_LAMBDA_FUNCTION_NAME": "x", "AWS_EXECUTION_ENV": "AWS_Lambda_python3.12"}, Host="impia.example.test",
+                                                          X_Forwarded_For="203.0.113.7", X_Forwarded_Host="impia.example.test"),
+                "a rented machine, whose relay adds nothing and calls it localhost": {},
+                "the same, started by hand from far away": dict(env={"XDG_SESSION_TYPE": "tty"}),
+                "a system nobody thought of": dict(system="plan9")}.items():
+            self.assertFalse(self.knock(**server), what)
+        with mock.patch.object(index, "ON_VERCEL", True):
+            self.assertFalse(self.knock(system="win32"))
+
+    def test_at_home_nothing_has_to_be_set(self):
+        for home in (dict(system="win32"), dict(system="darwin"), dict(env={"XDG_SESSION_TYPE": "x11"}), dict(env={"XDG_SESSION_TYPE": "wayland"})):
+            for visit in ({}, dict(Host="127.0.0.1:8765"), dict(came="::1"), dict(Origin="http://localhost:8765")):
+                self.assertTrue(self.knock(**home, **visit), (home, visit))
+        self.assertFalse(self.knock({"IMPIA_INVITES": "lina-7Q2F9K"}, "win32"))         # who sets a code wants to see the door closed
+
+    def test_a_computer_at_home_reads_for_nobody_else(self):
+        for what, visit in {
+                "--host 0.0.0.0": dict(came="192.168.1.20", Host="192.168.1.5:8765"),
+                "a forged Host": dict(came="192.168.1.20"),
+                "a forged address": dict(came="192.168.1.20", X_Forwarded_For="127.0.0.1"),
+                "a relay": dict(Host="impia.example.test"),
+                "a name that only begins like ours": dict(Host="localhost.example.test"),
+                "a relay that calls us localhost, and the browser of a visitor": dict(Origin="https://impia.example.test"),
+                **{f"a relay that calls us localhost, and says {header}": {header: "203.0.113.7"} for header in ("X_Forwarded_For", "X_Forwarded_Proto", "Forwarded", "Via", "X_Real_IP")}}.items():
+            self.assertFalse(self.knock(system="win32", **visit), what)
+
+    def test_the_public_opening_is_a_1_and_nothing_else(self):
+        self.assertTrue(self.knock({"IMPIA_OPEN": "1"}, came="203.0.113.7", Host="impia.example.test"))
+        for value in ("0", "true", " 1", "1 ", "01", "yes", ""):
+            self.assertFalse(self.knock({"IMPIA_OPEN": value}), repr(value))
+
+    def test_a_code_opens_and_nothing_that_looks_like_one(self):
+        two = {"IMPIA_INVITES": "lina-7Q2F9K, omar-3T8W1Z"}
+        for code in ("lina-7Q2F9K", "omar-3T8W1Z"):
+            self.assertTrue(self.knock(two, came="203.0.113.7", Host="impia.example.test", X_Impia_Invite=code), code)
+        for code in ("", " ", ",", "lina", "LINA-7Q2F9K", "lina-7Q2F9K9", "lina-7Q2F9K, omar-3T8W1Z"):
+            self.assertFalse(self.knock(two, X_Impia_Invite=code), repr(code))
+        for empty in ("", " ", ",", " , ,"):                                            # the variable is there and holds no code
+            for code in ("", " ", ","):
+                self.assertFalse(self.knock({"IMPIA_INVITES": empty}, X_Impia_Invite=code), (empty, code))
+
+    def test_there_is_no_way_around_the_door(self):
+        """Under a prefix (--root-path, or the app mounted in another one), the path of the request is not the one of the route."""
+        for prefix, path in (("", "/api/extract"), ("/impia", "/impia/api/extract"), ("", "/api/extract%0A")):
+            r = TestClient(index.app, root_path=prefix).post(path, content=CSV, headers={"X-Impia-Filename": "export.csv"})
+            self.assertEqual((r.status_code, r.json().get("reason")), (401, "invite"), (prefix, path))
+
+    def test_the_page_asks_before_it_sends_a_file(self):
+        """Read in the script, there is no browser here: one function sends files, and whoever calls it waits for the answer of the door."""
+        script = client.get("/app.js").text
+        self.assertEqual(script.count("/api/extract"), 1)
+        self.assertEqual([call for call in re.findall(r".{0,30}\bsend\(f\)", script) if not call.endswith(("function send(f)", "await closed()||await send(f)"))], [])
 
     def test_by_invitation_when_the_server_asks_for_one(self):
         def extract(**headers):

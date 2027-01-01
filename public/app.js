@@ -125,15 +125,24 @@
     });
   }
   function readable(file){return file.slice(0,1).arrayBuffer().then(function(){return true},function(){return false})}
+  var CLOSED='Impia est en développement : la lecture de documents est ouverte sur invitation. Écrivez à contact@impia.fr pour recevoir un lien.',entered=false;
+  function health(ms){return call('/api/health',{method:'GET',headers:{'X-Impia-Invite':invite}},ms);}
+  async function closed(){   // asked before the first file leaves the browser; null = the server reads for this visitor
+    if(entered)return null;
+    var h=await health(15000);
+    if(!h.ok)return h;
+    if(h.json.invite_only)return {ok:false,status:401,json:null,reason:'invite',error:CLOSED};
+    entered=true;return null;
+  }
   function send(f){return call('/api/extract',{method:'POST',headers:{'Content-Type':f.file.type||'application/octet-stream','X-Impia-Filename':encodeURIComponent(f.file.name),'X-Impia-Invite':invite},body:f.file},120000);}
   async function extractOne(f,my,label){
     f.status='run';render();
-    var res=await send(f);
+    var res=await closed()||await send(f);
     if(res.aborted||my!==run){f.status='';render();return {stopped:true};}
     if(res.status===429){   // the server's own limit: wait once, then retry this same file
       await pause(60000,my,label+' : trop de requêtes.');
       if(my!==run){f.status='';render();return {stopped:true};}
-      res=await send(f);
+      res=await closed()||await send(f);
       if(res.aborted||my!==run){f.status='';render();return {stopped:true};}
     }
     if(res.reason==='network'&&!await readable(f.file))res.error='Fichier modifié ou déplacé depuis son ajout : retirez-le (×), puis déposez-le à nouveau.';
@@ -227,11 +236,11 @@
     return 'Ce qui ne va pas (décrivez, sans joindre vos documents) :\n\n\n---\nRenseignements techniques, sans nom ni montant :\nVersion '+(version||'?')+', activité '+state.act+', année '+state.year+'\n'+lines.join('\n');
   }
   $('problem').addEventListener('click',function(){this.href='mailto:contact@impia.fr?subject='+encodeURIComponent('Impia : un problème de lecture')+'&body='+encodeURIComponent(report());});
-  call('/api/health',{method:'GET'},8000).then(function(h){   // say what this server can do before the first file
+  health(8000).then(function(h){   // say what this server can do before the first file
     if(!h.ok||!h.json)return;
     version=h.json.version||'';$('version').textContent=version?'version '+version:'';
     if(state.files.length)return;
-    if(h.json.invite_only&&!invite)hint='Impia est en développement : la lecture de documents est ouverte sur invitation. Écrivez à contact@impia.fr pour recevoir un lien. L’exemple fonctionne pour tout le monde.';
+    if(h.json.invite_only)hint=CLOSED+' L’exemple fonctionne pour tout le monde.';
     else if(h.json.model_ready===false)hint='Le modèle de lecture n’est pas activé sur ce serveur. Les relevés bancaires et les documents dont les montants se recoupent sont lus sans lui ; les autres seront marqués « non lu ».';
     render();
   });
